@@ -27,7 +27,48 @@ class Representations:
                         "trunc", "zext", "sext", "ptrtoint", "inttoptr", "bitcast", "ret",
                         ]       
         self.OPCODE_SET = set(self.OPCODES)
-        
+
+        self.AUTOPHASE_OPCODES = {
+            "NumAShrInst": "ashr",
+            "NumAddInst": "add",
+            "NumAllocaInst": "alloca",
+            "NumAndInst": "and",
+            "NumBitCastInst": "bitcast",
+            "NumBrInst": "br",
+            "NumCallInst": "call",
+            "NumGetElementPtrInst": "getelementptr",
+            "NumICmpInst": "icmp",
+            "NumLShrInst": "lshr",
+            "NumLoadInst": "load",
+            "NumMulInst": "mul",
+            "NumOrInst": "or",
+            "NumPHIInst": "phi",
+            "NumRetInst": "ret",
+            "NumSExtInst": "sext",
+            "NumSelectInst": "select",
+            "NumShlInst": "shl",
+            "NumStoreInst": "store",
+            "NumSubInst": "sub",
+            "NumTruncInst": "trunc",
+            "NumXorInst": "xor",
+            "NumZExtInst": "zext"
+        }
+        self.AUTOPHASE_FEATURE_NAMES = [
+            "BBNumArgsHi", "BBNumArgsLo", "onePred", "onePredOneSuc",
+            "onePredTwoSuc", "oneSuccessor", "twoPred", "twoPredOneSuc",
+            "twoEach", "twoSuccessor", "morePreds", "BB03Phi", "BBHiPhi",
+            "BBNoPhi", "BeginPhi", "BranchCount", "returnInt", "CriticalCount",
+            "NumEdges", "const32Bit", "const64Bit", "numConstZeroes",
+            "numConstOnes", "UncondBranches", "binaryConstArg", "NumAShrInst",
+            "NumAddInst", "NumAllocaInst", "NumAndInst", "BlockMid", "BlockLow",
+            "NumBitCastInst", "NumBrInst", "NumCallInst", "NumGetElementPtrInst",
+            "NumICmpInst", "NumLShrInst", "NumLoadInst", "NumMulInst",
+            "NumOrInst", "NumPHIInst", "NumRetInst", "NumSExtInst",
+            "NumSelectInst", "NumShlInst", "NumStoreInst", "NumSubInst",
+            "NumTruncInst", "NumXorInst", "NumZExtInst", "TotalBlocks",
+            "TotalInsts", "TotalMemInst", "TotalFuncs", "ArgsPhi", "testUnary",
+        ]
+                
 
 
     def extract_llvm_stats(self, path):
@@ -236,3 +277,221 @@ class Representations:
         )
 
         return cfg_df
+
+
+    # ДЕЛАЮ AUTOPHASE https://github.com/ucb-bar/autophase  
+
+        """
+        Индекс	Признак	Источник в коде
+        0	BB с total args для phi > 5	BBNumArgsHi
+        1	BB с total args для phi 1..5	BBNumArgsLo
+        2	BB с 1 predecessor	onePred
+        3	BB с 1 pred и 1 succ	onePredOneSuc
+        4	BB с 1 pred и 2 succ	onePredTwoSuc
+        5	BB с 1 successor	oneSuccessor
+        6	BB с 2 pred	twoPred
+        7	BB с 2 pred и 1 succ	twoPredOneSuc
+        8	BB с 2 pred и 2 succ	twoEach
+        9	BB с 2 succ	twoSuccessor
+        10	BB с >2 pred	morePreds
+        11	BB с Phi 1..3	BB03Phi
+        12	BB с >3 Phi	BBHiPhi
+        13	BB без Phi	BBNoPhi
+        14	Phi в начале BB	BeginPhi
+        15	Number of branches	BranchCount
+        16	Calls, возвращающие int	returnInt
+        17	Critical edges	CriticalCount
+        18	Number of edges	NumEdges
+        19	32-bit константы	const32Bit
+        20	64-bit константы	const64Bit
+        21	Константа 0	numConstZeroes
+        22	Константа 1	numConstOnes
+        23	Unconditional branches	UncondBranches
+        24	Binary ops с константой	binaryConstArg
+        25	AShr insts	NumAShrInst
+        26	Add insts	NumAddInst
+        27	Alloca insts	NumAllocaInst
+        28	And insts	NumAndInst
+        29	BB с 15..500 инструкций	BlockMid
+        30	BB с <15 инструкций	BlockLow
+        31	BitCast insts	NumBitCastInst
+        32	Br insts	NumBrInst
+        33	Call insts	NumCallInst
+        34	GetElementPtr insts	NumGetElementPtrInst
+        35	ICmp insts	NumICmpInst
+        36	LShr insts	NumLShrInst
+        37	Load insts	NumLoadInst
+        38	Mul insts	NumMulInst
+        39	Or insts	NumOrInst
+        40	PHI insts	NumPHIInst
+        41	Ret insts	NumRetInst
+        42	SExt insts	NumSExtInst
+        43	Select insts	NumSelectInst
+        44	Shl insts	NumShlInst
+        45	Store insts	NumStoreInst
+        46	Sub insts	NumSubInst
+        47	Trunc insts	NumTruncInst
+        48	Xor insts	NumXorInst
+        49	ZExt insts	NumZExtInst
+        50	Number of BB	TotalBlocks
+        51	Всего инструкций	TotalInsts
+        52	Memory instructions	TotalMemInst
+        53	Non-external functions	TotalFuncs
+        54	Total args к Phi	ArgsPhi
+        55	Unary operations	testUnary
+        """
+
+    def auto_phase(self, path):
+        """
+        Извлечение 56 признаков AutoPhase из LLVM IR (порт InstCount.cc).
+        Порядок признаков строго соответствует таблице 2 статьи AutoPhase.
+        """
+        f = Counter()
+        opcodes = Counter()
+
+        mem_ops = {"getelementptr", "load", "store", "call",
+                   "invoke", "alloca"}
+        binary_ops = {
+            "add", "fadd", "sub", "fsub", "mul", "fmul",
+            "udiv", "sdiv", "fdiv", "urem", "srem", "frem",
+            "shl", "lshr", "ashr", "and", "or", "xor",
+        }
+        # Approximate modern LLVM UnaryInstruction class membership.
+        unary_ops = {
+            "fneg", "alloca", "load", "va_arg", "extractvalue", "freeze",
+            "trunc", "zext", "sext", "fptrunc", "fpext", "fptoui",
+            "fptosi", "uitofp", "sitofp", "ptrtoint", "inttoptr",
+            "bitcast", "addrspacecast",
+        }
+        opcode_features = {
+            "ashr": "NumAShrInst", "add": "NumAddInst",
+            "alloca": "NumAllocaInst", "and": "NumAndInst",
+            "bitcast": "NumBitCastInst", "br": "NumBrInst",
+            "call": "NumCallInst", "getelementptr": "NumGetElementPtrInst",
+            "icmp": "NumICmpInst", "lshr": "NumLShrInst",
+            "load": "NumLoadInst", "mul": "NumMulInst", "or": "NumOrInst",
+            "phi": "NumPHIInst", "ret": "NumRetInst", "sext": "NumSExtInst",
+            "select": "NumSelectInst", "shl": "NumShlInst",
+            "store": "NumStoreInst", "sub": "NumSubInst",
+            "trunc": "NumTruncInst", "xor": "NumXorInst", "zext": "NumZExtInst",
+        }
+
+        with load_module(path) as module:
+            for function in module.functions:
+                if function.is_declaration:
+                    continue
+
+                f["TotalFuncs"] += 1
+                blocks = list(function.blocks)
+                instructions = {b: list(b.instructions) for b in blocks}
+
+                # CFG: keep edge multiplicity (e.g. repeated switch targets).
+                succ_map = {}
+                pred_count = Counter()
+                for block in blocks:
+                    terminator = instructions[block][-1]
+                    successors = [
+                        operand for operand in terminator.operands
+                        if operand.value_kind == llvm.ValueKind.basic_block
+                    ]
+                    succ_map[block] = successors
+                    pred_count.update(successors)
+
+                for block in blocks:
+                    insts = instructions[block]
+                    n_succ = len(succ_map[block])
+                    n_pred = pred_count[block]
+                    n_inst = len(insts)
+
+                    f["TotalBlocks"] += 1
+                    f["TotalInsts"] += n_inst
+                    f["NumEdges"] += n_succ
+                    if n_succ > 1:
+                        f["CriticalCount"] += sum(
+                            pred_count[s] > 1 for s in succ_map[block]
+                        )
+
+                    f["onePred"] += int(n_pred == 1)
+                    f["twoPred"] += int(n_pred == 2)
+                    f["morePreds"] += int(n_pred > 2)
+                    f["oneSuccessor"] += int(n_succ == 1)
+                    f["twoSuccessor"] += int(n_succ == 2)
+                    f["onePredOneSuc"] += int(n_pred == 1 and n_succ == 1)
+                    f["onePredTwoSuc"] += int(n_pred == 1 and n_succ == 2)
+                    f["twoPredOneSuc"] += int(n_pred == 2 and n_succ == 1)
+                    f["twoEach"] += int(n_pred == 2 and n_succ == 2)
+                    f["BlockLow"] += int(n_inst < 15)
+                    f["BlockMid"] += int(15 <= n_inst <= 500)
+
+                    phi_count = 0
+                    phi_args = 0
+                    # Preserve the convention of the supplied Python port:
+                    # count blocks whose first instruction is PHI.
+                    f["BeginPhi"] += int(insts[0].opcode == "phi")
+
+                    for inst in insts:
+                        op = inst.opcode
+                        operands = list(inst.operands)
+                        opcodes[op] += 1
+
+                        if op == "br":
+                            f["BranchCount"] += 1
+                            f["UncondBranches"] += int(n_succ == 1)
+
+                        if op == "phi":
+                            phi_count += 1
+                            phi_args += len(list(inst.incoming_blocks))
+
+                        for operand in operands:
+                            if operand.value_kind != llvm.ValueKind.constant_int:
+                                continue
+                            width = operand.type.type_width
+                            value = operand.get_constant_value()
+                            f["const32Bit"] += int(width == 32)
+                            f["const64Bit"] += int(width == 64)
+                            f["numConstZeroes"] += int(value == 0)
+                            f["numConstOnes"] += int(value == 1)
+
+                        # Convention: all call instructions returning scalar int.
+                        if op == "call" and inst.type.type_kind == llvm.TypeKind.integer:
+                            f["returnInt"] += 1
+
+                        if op in binary_ops and any(o.is_constant for o in operands):
+                            f["binaryConstArg"] += 1
+                        if op in unary_ops:
+                            f["testUnary"] += 1
+
+                    f["BBNoPhi"] += int(phi_count == 0)
+                    f["BB03Phi"] += int(1 <= phi_count <= 3)
+                    f["BBHiPhi"] += int(phi_count > 3)
+                    f["ArgsPhi"] += phi_args
+                    f["BBNumArgsLo"] += int(1 <= phi_args <= 5)
+                    f["BBNumArgsHi"] += int(phi_args > 5)
+
+        for op, name in opcode_features.items():
+            f[name] = opcodes[op]
+        f["TotalMemInst"] = sum(opcodes[op] for op in mem_ops)
+
+        return [f[name] for name in self.AUTOPHASE_FEATURE_NAMES]
+
+    def auto_phase_df_maker(self):
+        """
+        Прогоняет auto_phase по всем путям self.df и возвращает DataFrame
+        с колонками ap_0..ap_55, склеенный с исходными колонками.
+        """
+
+
+        rows = []
+        for path in self.df["path"]:
+            try:
+                rows.append(self.auto_phase(path))
+            except Exception as exc:
+                raise RuntimeError(f"AutoPhase failed for {path}") from exc
+
+        features_df = pd.DataFrame(
+            rows,
+            columns=[f"ap_{name}" for name in self.AUTOPHASE_FEATURE_NAMES],
+            index=self.df.index,
+            dtype="int64",
+        )
+        return pd.concat([self.df, features_df], axis=1)
