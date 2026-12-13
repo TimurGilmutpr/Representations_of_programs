@@ -1,2 +1,4 @@
 dataset/
 ml-guided-static-analysis/
+
+__pycache__/
