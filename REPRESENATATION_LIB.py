@@ -765,3 +765,14 @@ class Representations:
             [self.df, features],
             axis=1
         )
+
+    def extract_icfg_graph(self, path):
+        return self.extract_svf_graphs(path)["icfg_graph"]
+
+
+    def extract_call_graph(self, path):
+        return self.extract_svf_graphs(path)["call_graph"]
+
+
+    def extract_svfg_graph(self, path):
+        return self.extract_svf_graphs(path)["svfg_graph"]
