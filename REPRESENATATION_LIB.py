@@ -11,6 +11,7 @@ import networkx as nx
 import json
 import gzip
 from tqdm.auto import tqdm
+from networkx.drawing.nx_pydot import read_dot
 
 def load_module(path):
     path = Path(path)
@@ -78,7 +79,15 @@ class Representations:
         ]
 
         self.ir2vec_bin = ( Path(__file__).resolve().parent / "IR2Vec/build/bin/ir2vec")
-                
+
+        self.svf_root = (
+            Path(__file__).resolve().parent
+            / "SVF/Release-build"
+        )
+
+        self.svf_bin = self.svf_root / "bin/wpa"
+
+        self.svf_extapi = self.svf_root / "lib/extapi.bc"
 
 
     def extract_llvm_stats(self, path):
@@ -670,3 +679,89 @@ class Representations:
         return df
 
     
+    def extract_icfg_graph(self, path):
+        # LLVM IR -> SVF -> NetworkX
+        pass
+
+
+    def icfg_graph_df_maker(self):
+
+        df = self.df.copy()
+
+        df["icfg_graph"] = [
+            self.extract_icfg_graph(path)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting ICFG"
+            )
+        ]
+
+        return df
+
+
+    def extract_svf_graphs(self, path):
+
+        path = Path(path).resolve()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+
+            tmpdir = Path(tmpdir)
+
+            subprocess.run(
+                [
+                    str(self.svf_bin),
+                    "-ander",
+                    "-svfg",
+                    "-dump-icfg",
+                    "-dump-vfg",
+                    "-dump-callgraph",
+                    f"-extapi={self.svf_extapi}",
+                    str(path)
+                ],
+                cwd=tmpdir,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=300
+            )
+
+            files = {
+                "icfg_graph": "icfg_initial.dot",
+                "call_graph": "callgraph_final.dot",
+                "svfg_graph": "svfg_final.dot"
+            }
+
+            graphs = {}
+
+            for name, filename in files.items():
+
+                dot_path = tmpdir / filename
+
+                if not dot_path.is_file():
+                    raise FileNotFoundError(dot_path)
+
+                graphs[name] = read_dot(dot_path)
+
+            return graphs
+
+    def svf_graphs_df_maker(self):
+
+        rows = []
+
+        for path in tqdm(
+            self.df["path"],
+            desc="Extracting SVF graphs"
+        ):
+            rows.append(
+                self.extract_svf_graphs(path)
+            )
+
+        features = pd.DataFrame(
+            rows,
+            index=self.df.index
+        )
+
+        return pd.concat(
+            [self.df, features],
+            axis=1
+        )
