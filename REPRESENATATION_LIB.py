@@ -6,7 +6,11 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 import subprocess
 import tempfile
 import numpy as np
+import networkx as nx
 
+import json
+import gzip
+from tqdm.auto import tqdm
 
 def load_module(path):
     path = Path(path)
@@ -573,3 +577,94 @@ class Representations:
         )
 
         return pd.concat([self.df, features], axis=1)
+
+
+    def extract_cfg_graph(self, path):
+
+        graph = nx.MultiDiGraph()
+
+        with load_module(path) as module:
+
+            for func in module.functions:
+
+                if func.is_declaration:
+                    continue
+
+                blocks = list(func.blocks)
+
+                block_ids = {
+                    block: (func.name, i)
+                    for i, block in enumerate(blocks)
+                }
+
+                # создаю вершины
+
+                for i, block in enumerate(blocks):
+
+                    instructions = list(block.instructions)
+
+                    opcodes = [
+                        inst.opcode
+                        for inst in instructions
+                    ]
+
+                    graph.add_node(
+                        block_ids[block],
+
+                        function=func.name,
+                        block_index=i,
+                        block_name=block.name,
+
+                        opcodes=opcodes,
+                        instruction_count=len(instructions),
+                        opcode_counts=dict(Counter(opcodes)),
+
+                        terminator=instructions[-1].opcode,
+                        is_entry=(i == 0)
+                    )
+
+                # 2. Создание рёбер
+
+                for block in blocks:
+
+                    terminator = list(block.instructions)[-1]
+
+                    for operand in terminator.operands:
+
+                        if operand.value_kind == llvm.ValueKind.basic_block:
+
+                            graph.add_edge(
+                                block_ids[block],
+                                block_ids[operand],
+                                edge_type="control_flow",
+                                terminator=terminator.opcode
+                            )
+
+        # 3. Дополнительные атрибуты
+
+        for node in graph.nodes:
+
+            graph.nodes[node]["in_degree"] = graph.in_degree(node)
+
+            graph.nodes[node]["out_degree"] = graph.out_degree(node)
+
+            graph.nodes[node]["is_exit"] = (
+                graph.out_degree(node) == 0
+            )
+
+        return graph
+
+
+    def cfg_graph_df_maker(self):
+
+        df = self.df.copy()
+
+        df["cfg_graph"] = [
+            self.extract_cfg_graph(path)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting CFG"
+            )
+        ]
+
+        return df
