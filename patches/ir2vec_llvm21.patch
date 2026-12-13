@@ -1,0 +1,245 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index bdeade0..e1c3928 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -69,7 +69,7 @@ if(NOT LLVM_IR2VEC)
+   set(LT_LLVM_INSTALL_DIR "" CACHE PATH "LLVM installation directory")
+   list(APPEND CMAKE_PREFIX_PATH "${LT_LLVM_INSTALL_DIR}/lib/cmake/llvm/")
+ 
+-  find_package(LLVM 20.1.0 REQUIRED CONFIG)
++  find_package(LLVM 21.1.8 REQUIRED CONFIG)
+   message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
+   message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
+ 
+diff --git a/src/FlowAware.cpp b/src/FlowAware.cpp
+index 4a1ec6b..ed35812 100644
+--- a/src/FlowAware.cpp
++++ b/src/FlowAware.cpp
+@@ -96,8 +96,8 @@ void IR2Vec_FA::collectWriteDefsMap(Module &M) {
+   }
+ }
+ 
+-Vector IR2Vec_FA::getValue(std::string key) {
+-  Vector vec(DIM, 0);
++IR2Vec::Vector IR2Vec_FA::getValue(std::string key) {
++  IR2Vec::Vector vec(DIM, 0);
+   if (vocabulary.find(key) == vocabulary.end()) {
+     IR2VEC_DEBUG(errs() << "cannot find key in map : " << key << "\n");
+     dataMissCounter++;
+@@ -111,7 +111,7 @@ void IR2Vec_FA::updateFuncVecMapWithCallee(const llvm::Function *function) {
+   if (funcCallMap.find(function) != funcCallMap.end()) {
+ 
+     auto calleelist = funcCallMap[function];
+-    Vector calleeVector(DIM, 0);
++    IR2Vec::Vector calleeVector(DIM, 0);
+     for (auto funcs : calleelist) {
+ 
+       auto tmp = funcVecMap[funcs];
+@@ -147,7 +147,7 @@ void IR2Vec_FA::generateFlowAwareEncodings(std::ostream *o,
+ 
+   for (auto &f : M) {
+     if (!f.isDeclaration()) {
+-      Vector tmp;
++      IR2Vec::Vector tmp;
+       SmallVector<Function *, 15> funcStack;
+       tmp = funcVecMap[&f];
+ 
+@@ -242,7 +242,7 @@ void IR2Vec_FA::generateFlowAwareEncodingsForFunction(
+   for (auto &f : M) {
+     auto Result = getActualName(&f);
+     if (!f.isDeclaration() && Result == name) {
+-      Vector tmp;
++      IR2Vec::Vector tmp;
+       SmallVector<Function *, 15> funcStack;
+       tmp = funcVecMap[&f];
+ 
+@@ -341,7 +341,7 @@ IR2Vec_FA::createKilllist(Instruction *Arg, Instruction *writeInst) {
+   return KillList;
+ }
+ 
+-Vector IR2Vec_FA::func2Vec(Function &F,
++IR2Vec::Vector IR2Vec_FA::func2Vec(Function &F,
+                            SmallVector<Function *, 15> &funcStack) {
+   auto It = funcVecMap.find(&F);
+   if (It != funcVecMap.end()) {
+@@ -355,7 +355,7 @@ Vector IR2Vec_FA::func2Vec(Function &F,
+   reverseReachingDefsMap.clear();
+   SCCAdjList.clear();
+ 
+-  Vector funcVector(DIM, 0);
++  IR2Vec::Vector funcVector(DIM, 0);
+ 
+   ReversePostOrderTraversal<Function *> RPOT(&F);
+ 
+@@ -494,14 +494,14 @@ Vector IR2Vec_FA::func2Vec(Function &F,
+     outs() << sets << " ";
+   } outs() << "\n";);
+ 
+-  Vector prevVec;
++  IR2Vec::Vector prevVec;
+   Instruction *argToKill = nullptr;
+ 
+   while (stack.size() != 0) {
+     int idx = stack.back();
+     stack.pop_back();
+     auto component = allSCCs[idx];
+-    SmallMapVector<const Instruction *, Vector, 16> partialInstValMap;
++    SmallMapVector<const Instruction *, IR2Vec::Vector, 16> partialInstValMap;
+     if (component.size() == 1) {
+       auto defs = component[0];
+       partialInstValMap[defs] = {};
+@@ -523,7 +523,7 @@ Vector IR2Vec_FA::func2Vec(Function &F,
+ 
+   for (auto *b : RPOT) {
+     bb2Vec(*b, funcStack);
+-    Vector bbVector(DIM, 0);
++    IR2Vec::Vector bbVector(DIM, 0);
+     IR2VEC_DEBUG(outs() << "-------------------------------------------\n");
+     for (auto &I : *b) {
+       auto It1 = livelinessMap.find(&I);
+@@ -857,14 +857,14 @@ bool IR2Vec_FA::isMemOp(StringRef opcode, unsigned &operand,
+ */
+ void IR2Vec_FA::getPartialVec(
+     const Instruction &I,
+-    SmallMapVector<const Instruction *, Vector, 16> &partialInstValMap) {
++    SmallMapVector<const Instruction *, IR2Vec::Vector, 16> &partialInstValMap) {
+ 
+   if (instVecMap.find(&I) != instVecMap.end()) {
+     IR2VEC_DEBUG(outs() << "Returning from inst2Vec() I found in Map\n");
+     return;
+   }
+ 
+-  Vector instVector(DIM, 0);
++  IR2Vec::Vector instVector(DIM, 0);
+   StringRef opcodeName = I.getOpcodeName();
+   auto vec = getValue(opcodeName.str());
+   IR2VEC_DEBUG(I.print(outs()); outs() << "\n");
+@@ -947,7 +947,7 @@ void IR2Vec_FA::solveInsts(
+             if (func) {
+               if (!func->isDeclaration()) {
+                 // Will be dealt with later
+-                Vector tempCall(DIM, 0);
++                IR2Vec::Vector tempCall(DIM, 0);
+                 f = tempCall;
+               }
+             }
+@@ -1079,7 +1079,7 @@ void IR2Vec_FA::solveInsts(
+       bbInstMap;
+ 
+   for (unsigned i = 0; i < C.size(); i++) {
+-    Vector tmp(C[i].begin(), C[i].end());
++    IR2Vec::Vector tmp(C[i].begin(), C[i].end());
+     IR2VEC_DEBUG(outs() << "inst:"
+                         << "\t";
+                  xI[i]->print(outs()); outs() << "\nVAL: " << tmp[0] << "\n");
+@@ -1116,14 +1116,14 @@ void IR2Vec_FA::solveInsts(
+ 
+ void IR2Vec_FA::solveSingleComponent(
+     const Instruction &I,
+-    SmallMapVector<const Instruction *, Vector, 16> &partialInstValMap) {
++    SmallMapVector<const Instruction *, IR2Vec::Vector, 16> &partialInstValMap) {
+ 
+   if (instVecMap.find(&I) != instVecMap.end()) {
+     IR2VEC_DEBUG(outs() << "Returning from inst2Vec() I found in Map\n");
+     return;
+   }
+ 
+-  Vector instVector(DIM, 0);
++  IR2Vec::Vector instVector(DIM, 0);
+   StringRef opcodeName = I.getOpcodeName();
+ 
+   instVector = partialInstValMap[&I];
+@@ -1131,13 +1131,13 @@ void IR2Vec_FA::solveSingleComponent(
+   unsigned operandNum;
+   bool isMemWrite = isMemOp(opcodeName, operandNum, memWriteOps);
+   bool isCyclic = false;
+-  Vector VecArgs(DIM, 0);
++  IR2Vec::Vector VecArgs(DIM, 0);
+ 
+   SmallVector<const Instruction *, 10> RDList;
+   RDList.clear();
+ 
+   for (unsigned i = 0; i < I.getNumOperands() /*&& !isCyclic*/; i++) {
+-    Vector vecOp(DIM, 0);
++    IR2Vec::Vector vecOp(DIM, 0);
+     if (isa<Function>(I.getOperand(i))) {
+       vecOp = getValue("function");
+       if (isa<CallInst>(I)) {
+@@ -1146,7 +1146,7 @@ void IR2Vec_FA::solveSingleComponent(
+         if (func) {
+           if (!func->isDeclaration()) {
+             // Will be dealt with later
+-            Vector tempCall(DIM, 0);
++            IR2Vec::Vector tempCall(DIM, 0);
+             vecOp = tempCall;
+           }
+         }
+@@ -1173,7 +1173,7 @@ void IR2Vec_FA::solveSingleComponent(
+                    VecArgs.begin(), std::plus<double>());
+   }
+ 
+-  Vector vecInst = Vector(DIM, 0);
++  IR2Vec::Vector vecInst = IR2Vec::Vector(DIM, 0);
+ 
+   if (!RDList.empty()) {
+     for (auto i : RDList) {
+@@ -1230,14 +1230,14 @@ void IR2Vec_FA::solveSingleComponent(
+ 
+ void IR2Vec_FA::inst2Vec(
+     const Instruction &I, SmallVector<Function *, 15> &funcStack,
+-    SmallMapVector<const Instruction *, Vector, 16> &partialInstValMap) {
++    SmallMapVector<const Instruction *, IR2Vec::Vector, 16> &partialInstValMap) {
+ 
+   if (instVecMap.find(&I) != instVecMap.end()) {
+     IR2VEC_DEBUG(outs() << "Returning from inst2Vec() I found in Map\n");
+     return;
+   }
+ 
+-  Vector instVector(DIM, 0);
++  IR2Vec::Vector instVector(DIM, 0);
+   StringRef opcodeName = I.getOpcodeName();
+   auto vec = getValue(opcodeName.str());
+   IR2VEC_DEBUG(I.print(outs()); outs() << "\n");
+@@ -1289,13 +1289,13 @@ void IR2Vec_FA::inst2Vec(
+   unsigned operandNum;
+   bool isMemWrite = isMemOp(opcodeName, operandNum, memWriteOps);
+   bool isCyclic = false;
+-  Vector VecArgs(DIM, 0);
++  IR2Vec::Vector VecArgs(DIM, 0);
+ 
+   SmallVector<const Instruction *, 10> RDList;
+   RDList.clear();
+ 
+   for (unsigned i = 0; i < I.getNumOperands() /*&& !isCyclic*/; i++) {
+-    Vector vecOp(DIM, 0);
++    IR2Vec::Vector vecOp(DIM, 0);
+     if (isa<Function>(I.getOperand(i))) {
+       vecOp = getValue("function");
+       if (isa<CallInst>(I)) {
+@@ -1304,7 +1304,7 @@ void IR2Vec_FA::inst2Vec(
+         if (func) {
+           if (!func->isDeclaration()) {
+             // Will be dealt with later
+-            Vector tempCall(DIM, 0);
++            IR2Vec::Vector tempCall(DIM, 0);
+             vecOp = tempCall;
+           }
+         }
+@@ -1331,7 +1331,7 @@ void IR2Vec_FA::inst2Vec(
+                    VecArgs.begin(), std::plus<double>());
+   }
+ 
+-  Vector vecInst = Vector(DIM, 0);
++  IR2Vec::Vector vecInst = IR2Vec::Vector(DIM, 0);
+ 
+   if (!RDList.empty()) {
+     for (auto i : RDList) {
+@@ -1453,7 +1453,7 @@ void IR2Vec_FA::getAllSCC() {
+ }
+ 
+ void IR2Vec_FA::bb2Vec(BasicBlock &B, SmallVector<Function *, 15> &funcStack) {
+-  SmallMapVector<const Instruction *, Vector, 16> partialInstValMap;
++  SmallMapVector<const Instruction *, IR2Vec::Vector, 16> partialInstValMap;
+ 
+   for (auto &I : B) {
+ 

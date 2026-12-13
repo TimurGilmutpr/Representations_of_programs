@@ -3,6 +3,10 @@ from pathlib import Path
 from collections import Counter
 from llvmlite import binding as llvm
 from sklearn.feature_extraction.text import TfidfVectorizer
+import subprocess
+import tempfile
+import numpy as np
+
 
 def load_module(path):
     path = Path(path)
@@ -68,6 +72,8 @@ class Representations:
             "NumTruncInst", "NumXorInst", "NumZExtInst", "TotalBlocks",
             "TotalInsts", "TotalMemInst", "TotalFuncs", "ArgsPhi", "testUnary",
         ]
+
+        self.ir2vec_bin = ( Path(__file__).resolve().parent / "IR2Vec/build/bin/ir2vec")
                 
 
 
@@ -495,3 +501,75 @@ class Representations:
             dtype="int64",
         )
         return pd.concat([self.df, features_df], axis=1)
+
+
+    def ir2vec_embedding(self, path, mode="sym", dim=300):
+
+        if mode not in ("sym", "fa"):
+            raise ValueError(f"Unknown mode: {mode}")
+
+        if dim not in (75, 100, 300):
+            raise ValueError(f"Unsupported dimension: {dim}")
+
+        path = Path(path).resolve()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+
+            output = Path(tmpdir) / "embedding.txt"
+
+            subprocess.run(
+                [
+                    str(self.ir2vec_bin),
+                    f"-{mode}",
+                    "-dim", str(dim),
+                    "-level", "p",
+                    "-o", str(output),
+                    str(path)
+                ],
+                check=True,
+                capture_output=True,
+                text=True
+            )
+
+            vector = np.loadtxt(output)
+
+            if vector.shape != (dim,):
+                raise ValueError(
+                    f"Unexpected shape: {vector.shape}"
+                )
+
+            if not np.isfinite(vector).all():
+                raise ValueError(f"Invalid embedding: {path}")
+
+            return vector
+
+    
+
+    def ir2vec_symbolic(self, path):
+        return self.ir2vec_embedding(path, mode="sym")
+
+
+    def ir2vec_flow_aware(self, path):
+        return self.ir2vec_embedding(path, mode="fa")
+
+
+    def ir2vec_df_maker(self, mode="sym", dim=300):
+
+        rows = []
+
+        for path in self.df["path"]:
+            vector = self.ir2vec_embedding(
+                path, mode=mode, dim=dim
+            )
+            rows.append(vector)
+
+        features = pd.DataFrame(
+            rows,
+            columns=[
+                f"ir2vec_{mode}_{i}"
+                for i in range(dim)
+            ],
+            index=self.df.index
+        )
+
+        return pd.concat([self.df, features], axis=1)

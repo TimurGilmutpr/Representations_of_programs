@@ -1,4 +1,11 @@
 dataset/
 ml-guided-static-analysis/
 IR2Vec/
+
 __pycache__/
+.ipynb_checkpoints/
+*.pyc
+*.log
+
+.venv/
+.env
