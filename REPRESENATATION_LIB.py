@@ -1,4 +1,5 @@
 import pandas as pd
+import shutil
 from pathlib import Path
 from collections import Counter
 from llvmlite import binding as llvm
@@ -7,11 +8,17 @@ import subprocess
 import tempfile
 import numpy as np
 import networkx as nx
-
+from concurrent.futures import ThreadPoolExecutor
 import json
 import gzip
 from tqdm.auto import tqdm
 from networkx.drawing.nx_pydot import read_dot
+import xml.etree.ElementTree as ET
+
+import random
+
+from itertools import combinations
+from collections import Counter
 
 def load_module(path):
     path = Path(path)
@@ -88,6 +95,14 @@ class Representations:
         self.svf_bin = self.svf_root / "bin/wpa"
 
         self.svf_extapi = self.svf_root / "lib/extapi.bc"
+        self.svf_ex_bin = self.svf_root / "bin/svf-ex"
+
+        self.source_root = (
+            Path(__file__).resolve().parent
+            / "ml-guided-static-analysis"
+        )
+        self.joern_parse = shutil.which("joern-parse")
+        self.joern_export = shutil.which("joern-export")
 
 
     def extract_llvm_stats(self, path):
@@ -776,3 +791,1140 @@ class Representations:
 
     def extract_svfg_graph(self, path):
         return self.extract_svf_graphs(path)["svfg_graph"]
+
+
+    def extract_dfg_graph(self, path):
+
+        graph = nx.MultiDiGraph()
+
+        with load_module(path) as module:
+
+            for func in module.functions:
+
+                if func.is_declaration:
+                    continue
+
+                value_ids = {}
+                instructions = []
+
+                # 1. Создание вершин аргументов
+
+                for i, arg in enumerate(func.arguments):
+
+                    node_id = (func.name, "arg", i)
+
+                    value_ids[arg] = node_id
+
+                    graph.add_node(
+                        node_id,
+                        node_type="argument",
+                        function=func.name,
+                        name=arg.name,
+                        value_type=str(arg.type)
+                    )
+
+                # 2. Создание вершин инструкций
+
+                for bi, block in enumerate(func.blocks):
+
+                    for ii, inst in enumerate(block.instructions):
+
+                        node_id = (
+                            func.name, "inst", bi, ii
+                        )
+
+                        value_ids[inst] = node_id
+
+                        instructions.append((inst, node_id))
+
+                        graph.add_node(
+                            node_id,
+                            node_type="instruction",
+                            function=func.name,
+                            block_index=bi,
+                            instruction_index=ii,
+                            opcode=inst.opcode,
+                            value_type=str(inst.type),
+                            ir=str(inst)
+                        )
+
+                # 3. Построение def-use рёбер
+
+                for inst, dst in instructions:
+
+                    for i, operand in enumerate(inst.operands):
+
+                        if operand in value_ids:
+
+                            graph.add_edge(
+                                value_ids[operand],
+                                dst,
+                                edge_type="def_use",
+                                operand_index=i
+                            )
+
+        return graph
+
+    def dfg_graph_df_maker(self):
+
+        df = self.df.copy()
+
+        df["dfg_graph"] = [
+            self.extract_dfg_graph(path)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting DFG"
+            )
+        ]
+
+        return df
+
+
+    def extract_pdg_graph(self, path):
+
+        cfg = self.extract_cfg_graph(path)
+        pdg = self.extract_dfg_graph(path)
+
+        pdg.graph["graph_type"] = "PDG"
+        pdg.graph["skipped_control_functions"] = []
+        pdg.graph["unreachable_blocks"] = 0
+
+        # 1. Сопоставление базовых блоков
+        # с вершинами инструкций DFG
+
+        block_instructions = {}
+
+        for node, data in pdg.nodes(data=True):
+
+            if data["node_type"] != "instruction":
+                continue
+
+            block_id = (
+                data["function"],
+                data["block_index"]
+            )
+
+            block_instructions.setdefault(
+                block_id, []
+            ).append(node)
+
+        # Сортируем инструкции внутри каждого блока
+
+        for nodes in block_instructions.values():
+
+            nodes.sort(
+                key=lambda n: pdg.nodes[n]["instruction_index"]
+            )
+
+        # 2. Группируем базовые блоки по функциям
+
+        functions = {}
+
+        for node, data in cfg.nodes(data=True):
+
+            functions.setdefault(
+                data["function"], []
+            ).append(node)
+
+        # 3. Вычисляем зависимости по управлению
+
+        for func_name, blocks in functions.items():
+
+            # Кратность CFG-рёбер для постдоминаторов
+            # не имеет значения
+
+            func_cfg = nx.DiGraph(
+                cfg.subgraph(blocks)
+            )
+
+            entry = (func_name, 0)
+
+            reachable = nx.descendants(
+                func_cfg, entry
+            ) | {entry}
+
+            pdg.graph["unreachable_blocks"] += (
+                len(func_cfg) - len(reachable)
+            )
+
+            func_cfg = func_cfg.subgraph(
+                reachable
+            ).copy()
+
+            # 4. Находим выходные блоки
+
+            exit_blocks = [
+                node
+                for node in func_cfg.nodes
+                if func_cfg.out_degree(node) == 0
+            ]
+
+            # Создаём единую виртуальную вершину выхода
+
+            virtual_exit = object()
+
+            func_cfg.add_node(virtual_exit)
+
+            for node in exit_blocks:
+
+                func_cfg.add_edge(
+                    node, virtual_exit
+                )
+
+            # 5. Строим дерево постдоминаторов
+
+            reversed_cfg = func_cfg.reverse(copy=False)
+
+            postdom = nx.immediate_dominators(
+                reversed_cfg,
+                virtual_exit
+            )
+
+            # Проверяем наличие пути к выходу
+            # из каждого достижимого блока
+
+            if any(node not in postdom for node in reachable):
+
+                pdg.graph["skipped_control_functions"].append(
+                    func_name
+                )
+
+                continue
+
+            # 6. Получаем зависимости между блоками
+
+            control_dependencies = set()
+
+            for src, dst in func_cfg.edges:
+
+                if dst is virtual_exit:
+                    continue
+
+                stop = postdom[src]
+                runner = dst
+
+                while runner != stop:
+
+                    control_dependencies.add(
+                        (src, runner)
+                    )
+
+                    runner = postdom[runner]
+
+            # 7. Переносим зависимости с уровня
+            # базовых блоков на уровень инструкций
+
+            for controller, dependent in control_dependencies:
+
+                # Последняя инструкция управляющего блока
+
+                controller_inst = (
+                    block_instructions[controller][-1]
+                )
+
+                for dependent_inst in block_instructions[dependent]:
+
+                    pdg.add_edge(
+                        controller_inst,
+                        dependent_inst,
+                        edge_type="control_dependence"
+                    )
+
+        return pdg
+
+    def pdg_graph_df_maker(self):
+
+        df = self.df.copy()
+
+        df["pdg_graph"] = [
+            self.extract_pdg_graph(path)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting PDG"
+            )
+        ]
+
+        return df
+
+
+
+    def extract_programl_graph(self, path):
+
+        graph = nx.MultiDiGraph()
+
+        graph.graph["graph_type"] = "ProGraML-like"
+        graph.graph["unresolved_calls"] = 0
+
+        with load_module(path) as module:
+
+            inst_ids = {}
+            value_ids = {}
+            block_entries = {}
+            function_entries = {}
+            function_returns = {}
+            instructions = []
+
+            # 1. Создание вершин
+
+            for func in module.functions:
+
+                if func.is_declaration:
+                    continue
+
+                function_returns[func.name] = []
+
+                # Аргументы функций
+
+                for i, arg in enumerate(func.arguments):
+
+                    node = (func.name, "arg", i)
+                    value_ids[arg] = node
+
+                    graph.add_node(
+                        node,
+                        node_type="variable",
+                        value_type=str(arg.type),
+                        function=func.name
+                    )
+
+                # Инструкции
+
+                for bi, block in enumerate(func.blocks):
+
+                    block_insts = list(block.instructions)
+
+                    for ii, inst in enumerate(block_insts):
+
+                        node = (func.name, "inst", bi, ii)
+
+                        inst_ids[inst] = node
+
+                        instructions.append((inst, node))
+
+                        graph.add_node(
+                            node,
+                            node_type="instruction",
+                            opcode=inst.opcode,
+                            function=func.name,
+                            block_index=bi,
+                            instruction_index=ii,
+                            ir=str(inst)
+                        )
+
+                        if ii == 0:
+
+                            block_entries[block] = node
+
+                            if bi == 0:
+                                function_entries[func.name] = node
+
+                        if inst.opcode == "ret":
+                            function_returns[func.name].append(node)
+
+                        # SSA-значение, создаваемое инструкцией
+
+                        if inst.type.type_kind != llvm.TypeKind.void:
+
+                            value_node = (
+                                func.name, "value", bi, ii
+                            )
+
+                            value_ids[inst] = value_node
+
+                            graph.add_node(
+                                value_node,
+                                node_type="variable",
+                                value_type=str(inst.type),
+                                function=func.name
+                            )
+
+                            graph.add_edge(
+                                node,
+                                value_node,
+                                edge_type="data",
+                                relation="definition",
+                                position=0
+                            )
+
+                    # Control flow внутри базового блока
+
+                    for src, dst in zip(
+                        block_insts,
+                        block_insts[1:]
+                    ):
+
+                        graph.add_edge(
+                            inst_ids[src],
+                            inst_ids[dst],
+                            edge_type="control",
+                            position=0
+                        )
+
+            # 2. Связи между базовыми блоками,
+            # операндами и функциями
+
+            for inst, node in instructions:
+
+                operands = list(inst.operands)
+
+                is_call = inst.opcode in (
+                    "call", "invoke", "callbr"
+                )
+
+                direct_callee = None
+
+                if is_call and operands:
+
+                    candidate = operands[-1]
+
+                    if candidate.value_kind == llvm.ValueKind.function:
+                        direct_callee = candidate
+
+                # Control flow между базовыми блоками
+
+                successors = [
+                    operand
+                    for operand in operands
+                    if operand.value_kind == llvm.ValueKind.basic_block
+                ]
+
+                # В llvmlite операнды условного br
+                # расположены как condition, false, true
+
+                if inst.opcode == "br" and len(successors) == 2:
+                    successors.reverse()
+
+                for position, successor in enumerate(successors):
+
+                    graph.add_edge(
+                        node,
+                        block_entries[successor],
+                        edge_type="control",
+                        position=position
+                    )
+
+                # Data flow
+
+                for position, operand in enumerate(operands):
+
+                    if operand.value_kind == llvm.ValueKind.basic_block:
+                        continue
+
+                    if operand.value_kind == llvm.ValueKind.metadata_as_value:
+                        continue
+
+                    if direct_callee is not None and position == len(operands) - 1:
+                        continue
+
+                    if operand in value_ids:
+
+                        src = value_ids[operand]
+
+                    elif operand.is_constant:
+
+                        src = (
+                            "constant",
+                            str(operand.type),
+                            str(operand).strip()
+                        )
+
+                        graph.add_node(
+                            src,
+                            node_type="constant",
+                            value_type=str(operand.type),
+                            text=str(operand).strip()
+                        )
+
+                    else:
+                        continue
+
+                    graph.add_edge(
+                        src,
+                        node,
+                        edge_type="data",
+                        relation="use",
+                        position=position
+                    )
+
+                # 3. Call flow
+
+                if not is_call:
+                    continue
+
+                if direct_callee is None:
+
+                    graph.graph["unresolved_calls"] += 1
+                    continue
+
+                callee = direct_callee.name
+
+                if callee in function_entries:
+
+                    graph.add_edge(
+                        node,
+                        function_entries[callee],
+                        edge_type="call",
+                        relation="call",
+                        position=0
+                    )
+
+                    for return_node in function_returns[callee]:
+
+                        graph.add_edge(
+                            return_node,
+                            node,
+                            edge_type="call",
+                            relation="return",
+                            position=0
+                        )
+
+                else:
+
+                    external_node = ("external", callee)
+
+                    graph.add_node(
+                        external_node,
+                        node_type="external",
+                        function=callee
+                    )
+
+                    graph.add_edge(
+                        node,
+                        external_node,
+                        edge_type="call",
+                        relation="external_call",
+                        position=0
+                    )
+
+        return graph
+
+
+    def programl_graph_df_maker(self):
+
+        df = self.df.copy()
+
+        df["programl_graph"] = [
+            self.extract_programl_graph(path)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting ProGraML"
+            )
+        ]
+
+        return df
+
+
+    def extract_vfg_graph(self, path):
+
+        path = Path(path).resolve()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+
+            tmpdir = Path(tmpdir)
+
+            bc_path = tmpdir / "input.bc"
+
+            subprocess.run(
+                [
+                    "llvm-as-21",
+                    str(path),
+                    "-o",
+                    str(bc_path)
+                ],
+                check=True,
+                capture_output=True,
+                text=True
+            )
+
+            subprocess.run(
+                [
+                    str(self.svf_ex_bin),
+                    f"-extapi={self.svf_extapi}",
+                    str(bc_path)
+                ],
+                cwd=tmpdir,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=300
+            )
+
+            dot_path = tmpdir / "vfg_full.dot"
+
+            if not dot_path.is_file():
+                raise FileNotFoundError(dot_path)
+
+            graph = read_dot(dot_path)
+
+            graph.graph["graph_type"] = "VFG"
+
+            return graph
+
+    def vfg_graph_df_maker(self):
+
+        df = self.df.copy()
+
+        df["vfg_graph"] = [
+            self.extract_vfg_graph(path)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting VFG"
+            )
+        ]
+
+        return df
+
+
+
+    def extract_ast_graph(self, path, extra_args=()):
+
+        path = Path(path).resolve()
+
+        # 1. Получаем исходный файл и функции LLVM
+
+        with load_module(path) as module:
+
+            source = Path(module.source_file)
+
+            function_names = {
+                func.name
+                for func in module.functions
+                if not func.is_declaration
+            }
+
+        if not source.is_absolute():
+            source = self.source_root / source
+
+        source = source.resolve()
+
+        if not source.is_file():
+            raise FileNotFoundError(source)
+
+        # 2. Выбираем компилятор
+
+        compiler = (
+            "clang-21"
+            if source.suffix == ".c"
+            else "clang++-21"
+        )
+
+        macros = {
+            "good": "-DOMITBAD",
+            "bad": "-DOMITGOOD"
+        }
+
+        if path.stem not in macros:
+            raise ValueError(f"Unknown sample variant: {path}")
+
+        # 3. Находим заголовочные файлы Juliet
+
+        support_dir = None
+
+        for parent in source.parents:
+
+            candidate = parent / "testcasesupport"
+
+            if candidate.is_dir():
+                support_dir = candidate
+                break
+
+        if support_dir is None:
+            raise FileNotFoundError("testcasesupport not found")
+
+        # 4. Получаем AST через Clang
+
+        result = subprocess.run(
+            [
+                compiler,
+                macros[path.stem],
+                "-I", str(support_dir),
+                *extra_args,
+                "-Xclang", "-ast-dump=json",
+                "-fsyntax-only",
+                str(source)
+            ],
+            cwd=self.source_root,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120
+        )
+
+        ast = json.loads(result.stdout)
+
+        # 5. Создаём граф
+
+        graph = nx.DiGraph()
+
+        graph.graph["graph_type"] = "AST"
+        graph.graph["source"] = str(source)
+
+        graph.add_node(
+            0,
+            node_type="ModuleRoot"
+        )
+
+        matched_functions = set()
+
+        function_kinds = {
+            "FunctionDecl",
+            "CXXMethodDecl",
+            "CXXConstructorDecl",
+            "CXXDestructorDecl",
+            "CXXConversionDecl"
+        }
+
+        # 6. Рекурсивное построение дерева
+
+        def visit(node, parent, position):
+
+            if not node.get("kind"):
+                return
+
+            node_id = graph.number_of_nodes()
+
+            graph.add_node(
+                node_id,
+                node_type=node["kind"],
+                name=node.get("name", ""),
+                opcode=node.get("opcode", ""),
+                value=node.get("value", ""),
+                cast_kind=node.get("castKind", ""),
+                value_type=node.get(
+                    "type", {}
+                ).get("qualType", "")
+            )
+
+            graph.add_edge(
+                parent,
+                node_id,
+                edge_type="ast",
+                position=position
+            )
+
+            for i, child in enumerate(
+                node.get("inner", [])
+            ):
+                visit(child, node_id, i)
+
+        # 7. Выбираем только функции нашего модуля
+
+        stack = [ast]
+
+        while stack:
+
+            node = stack.pop()
+
+            name = node.get(
+                "mangledName",
+                node.get("name")
+            )
+
+            has_body = any(
+                child.get("kind") in (
+                    "CompoundStmt",
+                    "CXXTryStmt"
+                )
+                for child in node.get("inner", [])
+            )
+
+            if (
+                node.get("kind") in function_kinds
+                and name in function_names
+                and name not in matched_functions
+                and has_body
+            ):
+
+                visit(node, 0, len(matched_functions))
+
+                matched_functions.add(name)
+
+            stack.extend(
+                reversed(node.get("inner", []))
+            )
+
+        graph.graph["matched_functions"] = sorted(
+            matched_functions
+        )
+
+        graph.graph["unmatched_functions"] = sorted(
+            function_names - matched_functions
+        )
+
+        if not matched_functions:
+            raise ValueError(
+                f"No matching AST functions: {source}"
+            )
+
+        return graph
+
+
+    def ast_graph_df_maker(self, extra_args=()):
+
+        df = self.df.copy()
+
+        df["ast_graph"] = [
+            self.extract_ast_graph(path, extra_args)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting AST"
+            )
+        ]
+
+        return df
+
+
+    def extract_cpg_graph(self, path, extra_args=()):
+
+        path = Path(path).resolve()
+
+        # 1. Получаем исходный C/C++ файл
+
+        with load_module(path) as module:
+            source = Path(module.source_file)
+
+        if not source.is_absolute():
+            source = self.source_root / source
+
+        source = source.resolve()
+
+        if not source.is_file():
+            raise FileNotFoundError(source)
+
+        # 2. Макросы Juliet
+
+        macros = {
+            "good": "OMITBAD=1",
+            "bad": "OMITGOOD=1"
+        }
+
+        macro = macros[path.stem]
+
+        support_dir = None
+
+        for parent in source.parents:
+
+            candidate = parent / "testcasesupport"
+
+            if candidate.is_dir():
+                support_dir = candidate
+                break
+
+        if support_dir is None:
+            raise FileNotFoundError("testcasesupport")
+
+        if not self.joern_parse or not self.joern_export:
+            raise RuntimeError("Joern executables not found")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+
+            tmpdir = Path(tmpdir)
+
+            input_dir = tmpdir / "source"
+            input_dir.mkdir()
+
+            shutil.copy2(source, input_dir / source.name)
+
+            cpg_path = tmpdir / "cpg.bin"
+            export_path = tmpdir / "export"
+
+            # 3. Генерация CPG
+
+            parse_result = subprocess.run(
+                [
+                    self.joern_parse,
+                    str(input_dir),
+                    "--language", "C",
+                    "--output", str(cpg_path),
+                    "--frontend-args",
+                    "--define", macro,
+                    "--include", str(support_dir),
+                    "--include", str(source.parent),
+                    *extra_args
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300
+            )
+
+            if parse_result.returncode != 0 or not cpg_path.is_file():
+
+                raise RuntimeError(
+                    f"Joern parse failed: {source}\n"
+                    f"{parse_result.stdout}\n"
+                    f"{parse_result.stderr}"
+                )
+
+            # 4. Экспорт CPG
+
+            export_result = subprocess.run(
+                [
+                    self.joern_export,
+                    str(cpg_path),
+                    "--repr", "all",
+                    "--format", "graphml",
+                    "--out", str(export_path)
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300
+            )
+
+            if export_result.returncode != 0:
+
+                raise RuntimeError(
+                    f"Joern export failed: {source}\n"
+                    f"{export_result.stdout}\n"
+                    f"{export_result.stderr}"
+                )
+
+            # 5. Поиск GraphML независимо от расширения
+
+            exported_files = [
+                p for p in export_path.rglob("*")
+                if p.is_file()
+            ]
+
+            graph_files = []
+
+            for file in exported_files:
+
+                try:
+
+                    with file.open("rb") as stream:
+
+                        _, root = next(
+                            ET.iterparse(
+                                stream,
+                                events=("start",)
+                            )
+                        )
+
+                        if root.tag.split("}")[-1] == "graphml":
+                            graph_files.append(file)
+
+                except (ET.ParseError, StopIteration):
+                    continue
+
+            if len(graph_files) != 1:
+
+                raise RuntimeError(
+                    f"Unexpected GraphML files: {graph_files}\n"
+                    f"Exported files: {exported_files}\n"
+                    f"STDOUT: {export_result.stdout}\n"
+                    f"STDERR: {export_result.stderr}"
+                )
+
+            # 6. Преобразование в NetworkX
+
+            graph = nx.read_graphml(
+                graph_files[0],
+                force_multigraph=True
+            )
+
+            if graph.number_of_nodes() == 0:
+                raise ValueError(f"Empty CPG: {source}")
+
+            if not graph.is_directed():
+                raise ValueError(f"Unexpected undirected CPG: {source}")
+
+            graph.graph["graph_type"] = "CPG"
+            graph.graph["source"] = str(source)
+
+            return graph
+
+
+    def cpg_graph_df_maker(self):
+
+        df = self.df.copy()
+
+        df["cpg_graph"] = [
+            self.extract_cpg_graph(path)
+            for path in tqdm(
+                df["path"],
+                desc="Extracting CPG"
+            )
+        ]
+
+        return df
+
+ 
+
+
+    def extract_code2vec_contexts(
+        self,
+        G,
+        max_contexts=200,
+        max_length=8,
+        max_width=2,
+        seed=42
+    ):
+
+        rng = random.Random(seed)
+
+        contexts = []
+
+        parent = {
+            dst: src
+            for src, dst in G.edges()
+        }
+
+        def token(node):
+
+            data = G.nodes[node]
+
+            return data["node_type"]
+
+        def node_label(node):
+
+            data = G.nodes[node]
+
+            kind = data["node_type"]
+            opcode = data.get("opcode", "")
+
+            return f"{kind}:{opcode}" if opcode else kind
+
+        # Обрабатываем каждую функцию отдельно.
+        # Вершина 0 — наш ModuleRoot.
+
+        for root in G.successors(0):
+
+            function_nodes = nx.descendants(G, root) | {root}
+
+            leaves = sorted(
+                n for n in function_nodes
+                if G.out_degree(n) == 0
+            )
+
+            if len(leaves) < 2:
+                continue
+
+            # Запоминаем пути от листьев к предкам
+
+            ancestors = {}
+
+            for leaf in leaves:
+
+                chain = [leaf]
+                current = leaf
+
+                while current != root and len(chain) <= max_length:
+
+                    current = parent[current]
+                    chain.append(current)
+
+                ancestors[leaf] = chain
+
+            # Ограничиваем число проверяемых пар
+
+            total_pairs = len(leaves) * (len(leaves) - 1) // 2
+
+            if total_pairs <= 5000:
+
+                pairs = list(combinations(leaves, 2))
+                rng.shuffle(pairs)
+
+            else:
+
+                pairs = {
+                    tuple(sorted(rng.sample(leaves, 2)))
+                    for _ in range(5000)
+                }
+
+                pairs = sorted(pairs)
+                rng.shuffle(pairs)
+
+            function_contexts = []
+
+            for start, end in pairs:
+
+                a = ancestors[start]
+                b = ancestors[end]
+
+                b_positions = {
+                    node: i
+                    for i, node in enumerate(b)
+                }
+
+                # Находим ближайшего общего предка
+
+                lca = next(
+                    (node for node in a if node in b_positions),
+                    None
+                )
+
+                if lca is None:
+                    continue
+
+                ia = a.index(lca)
+                ib = b_positions[lca]
+
+                if ia + ib > max_length:
+                    continue
+
+                if ia == 0 or ib == 0:
+                    continue
+
+                # Проверяем ширину пути
+
+                left_pos = G.edges[lca, a[ia - 1]].get(
+                    "position", 0
+                )
+
+                right_pos = G.edges[lca, b[ib - 1]].get(
+                    "position", 0
+                )
+
+                if abs(left_pos - right_pos) > max_width:
+                    continue
+
+                # Кодируем направление пути
+
+                up = tuple(
+                    node_label(n) + "↑"
+                    for n in a[:ia]
+                )
+
+                down = tuple(
+                    "↓" + node_label(n)
+                    for n in reversed(b[:ib])
+                )
+
+                ast_path = up + (node_label(lca),) + down
+
+                context = (
+                    token(start),
+                    ast_path,
+                    token(end)
+                )
+
+                function_contexts.append(context)
+
+                if len(function_contexts) >= max_contexts:
+                    break
+
+            contexts.extend(function_contexts)
+
+        if len(contexts) > max_contexts:
+
+            contexts = rng.sample(
+                contexts,
+                max_contexts
+            )
+
+        return contexts
+
+
+    def code2vec_contexts_df_maker(self, ast_df):
+
+        df = ast_df.drop(columns=["ast_graph"]).copy()
+
+        df["path_contexts"] = [
+            self.extract_code2vec_contexts(G)
+            for G in tqdm(
+                ast_df["ast_graph"],
+                desc="Extracting code2vec contexts"
+            )
+        ]
+
+        return df
