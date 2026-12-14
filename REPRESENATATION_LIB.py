@@ -14,11 +14,8 @@ import gzip
 from tqdm.auto import tqdm
 from networkx.drawing.nx_pydot import read_dot
 import xml.etree.ElementTree as ET
-
 import random
-
 from itertools import combinations
-from collections import Counter
 
 def load_module(path):
     path = Path(path)

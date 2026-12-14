@@ -11,3 +11,5 @@ __pycache__/
 .env
 SVF/
 *.pkl.gz
+code2vec/
+*.zip
