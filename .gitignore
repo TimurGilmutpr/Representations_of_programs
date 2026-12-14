@@ -13,3 +13,4 @@ SVF/
 *.pkl.gz
 code2vec/
 *.zip
+.ruff_cache/

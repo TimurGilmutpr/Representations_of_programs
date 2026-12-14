@@ -1,20 +1,27 @@
 
 
+import numpy as np
 import torch
 import torch.nn as nn
 
 
 class Code2Vec(nn.Module):
-    def __init__(self, num_tokens, num_paths,embedding_dim=128, num_classes=2):
+    def __init__(
+            self,
+            num_tokens,
+            num_paths,
+            embedding_dim=128,
+            num_classes=2):
 
         super().__init__()
 
         self.vector_dim = 3 * embedding_dim
 
-        self.token_embedding = nn.Embedding(num_tokens, embedding_dim, padding_idx=0)
+        self.token_embedding = nn.Embedding(
+            num_tokens, embedding_dim, padding_idx=0)
 
-
-        self.path_embedding = nn.Embedding(num_paths, embedding_dim, padding_idx=0)
+        self.path_embedding = nn.Embedding(
+            num_paths, embedding_dim, padding_idx=0)
 
         self.context_projection = nn.Linear(self.vector_dim, self.vector_dim)
 
@@ -62,9 +69,6 @@ class Code2Vec(nn.Module):
         return logits
 
 
-import numpy as np
-
-
 def build_vocab(contexts):
 
     tokens = {}
@@ -90,10 +94,11 @@ def encode_contexts(samples, tokens, paths, max_contexts=200):
     X = np.zeros((len(samples), max_contexts, 3), dtype=np.int64)
     for i, contexts in enumerate(samples):
         if not contexts:
-            #UNK-контекст, чтобы attention не получил пустой вход
+            # UNK-контекст, чтобы attention не получил пустой вход
             X[i, 0] = [1, 1, 1]
             continue
         for j, (start, path, end) in enumerate(contexts[:max_contexts]):
-            X[i, j] = [tokens.get(start, 1), paths.get(path, 1), tokens.get(end, 1)]
+            X[i, j] = [tokens.get(start, 1), paths.get(
+                path, 1), tokens.get(end, 1)]
 
     return X

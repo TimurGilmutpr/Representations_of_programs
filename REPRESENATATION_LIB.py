@@ -8,16 +8,27 @@ import subprocess
 import tempfile
 import numpy as np
 import networkx as nx
-from concurrent.futures import ThreadPoolExecutor
 import json
-import gzip
 from tqdm.auto import tqdm
 from networkx.drawing.nx_pydot import read_dot
 import xml.etree.ElementTree as ET
 import random
 from itertools import combinations
 
+
 def load_module(path):
+    """
+    Загружает и верифицирует LLVM-модуль из файла.
+
+    Поддерживает два формата:
+      * .bc — биткод (читается как байты через parse_bitcode);
+      * любой другой суффикс — текстовый LLVM IR (``parse_assembly``).
+
+    :param path: путь к файлу LLVM IR/биткода
+    :return: верифицированный объект llvmlite.binding.ModuleRef;
+             может использоваться как контекстный менеджер
+             (with load_module(path) as module:).
+    """
     path = Path(path)
 
     if path.suffix == ".bc":
@@ -31,14 +42,57 @@ def load_module(path):
 
 
 class Representations:
+    """
+    Класс-агрегатор для извлечения признаков из LLVM IR / исходников.
+
+    Экземпляр инициализируется путём к CSV-таблице с колонкой ``path``
+    (пути к LLVM IR) и служит источником для построения различных
+    DataFrame-представлений: статистик по опкодам, CFG, DFG, PDG, AST,
+    CPG, ProGraML-графов, IR2Vec-эмбеддингов, AutoPhase-признаков и
+    code2vec-контекстов.
+    """
 
     def __init__(self, df_path):
+        """
+        Инициализирует объект, читает входной CSV и настраивает пути
+        к внешним инструментам (IR2Vec, SVF, Joern) и списки опкодов.
+
+        :param df_path: путь к CSV-файлу с колонкой ``path``.
+        """
         self.df = pd.read_csv(df_path)
-        self.OPCODES = ["alloca", "load", "store", "getelementptr", "call", "invoke", "br", \
-                        "switch", "phi", "select", "icmp", "fcmp", "add", "sub", "mul",\
-                        "udiv", "sdiv", "fdiv", "and", "or", "xor", "shl", "lshr", "ashr", \
-                        "trunc", "zext", "sext", "ptrtoint", "inttoptr", "bitcast", "ret",
-                        ]       
+        self.OPCODES = [
+            "alloca",
+            "load",
+            "store",
+            "getelementptr",
+            "call",
+            "invoke",
+            "br",
+            "switch",
+            "phi",
+            "select",
+            "icmp",
+            "fcmp",
+            "add",
+            "sub",
+            "mul",
+            "udiv",
+            "sdiv",
+            "fdiv",
+            "and",
+            "or",
+            "xor",
+            "shl",
+            "lshr",
+            "ashr",
+            "trunc",
+            "zext",
+            "sext",
+            "ptrtoint",
+            "inttoptr",
+            "bitcast",
+            "ret",
+        ]
         self.OPCODE_SET = set(self.OPCODES)
 
         self.AUTOPHASE_OPCODES = {
@@ -66,23 +120,10 @@ class Representations:
             "NumXorInst": "xor",
             "NumZExtInst": "zext"
         }
-        self.AUTOPHASE_FEATURE_NAMES = [
-            "BBNumArgsHi", "BBNumArgsLo", "onePred", "onePredOneSuc",
-            "onePredTwoSuc", "oneSuccessor", "twoPred", "twoPredOneSuc",
-            "twoEach", "twoSuccessor", "morePreds", "BB03Phi", "BBHiPhi",
-            "BBNoPhi", "BeginPhi", "BranchCount", "returnInt", "CriticalCount",
-            "NumEdges", "const32Bit", "const64Bit", "numConstZeroes",
-            "numConstOnes", "UncondBranches", "binaryConstArg", "NumAShrInst",
-            "NumAddInst", "NumAllocaInst", "NumAndInst", "BlockMid", "BlockLow",
-            "NumBitCastInst", "NumBrInst", "NumCallInst", "NumGetElementPtrInst",
-            "NumICmpInst", "NumLShrInst", "NumLoadInst", "NumMulInst",
-            "NumOrInst", "NumPHIInst", "NumRetInst", "NumSExtInst",
-            "NumSelectInst", "NumShlInst", "NumStoreInst", "NumSubInst",
-            "NumTruncInst", "NumXorInst", "NumZExtInst", "TotalBlocks",
-            "TotalInsts", "TotalMemInst", "TotalFuncs", "ArgsPhi", "testUnary",
-        ]
 
-        self.ir2vec_bin = ( Path(__file__).resolve().parent / "IR2Vec/build/bin/ir2vec")
+        self.ir2vec_bin = (
+            Path(__file__).resolve().parent /
+            "IR2Vec/build/bin/ir2vec")
 
         self.svf_root = (
             Path(__file__).resolve().parent
@@ -101,9 +142,15 @@ class Representations:
         self.joern_parse = shutil.which("joern-parse")
         self.joern_export = shutil.which("joern-export")
 
-
     def extract_llvm_stats(self, path):
+        """
+        Считает базовые статистики по LLVM-модулю: число функций,
+        базовых блоков, инструкций и распределение по опкодам.
 
+        :param path: путь к LLVM IR
+        :return: словарь с ключами ``functions``, ``basic_blocks``,
+                 ``instructions`` и опкодами из ``self.OPCODES``.
+        """
         with load_module(path) as module:
 
             functions = [
@@ -140,7 +187,13 @@ class Representations:
             return features
 
     def llvm_stats_df_maker(self):
+        """
+        Прогоняет :meth:`extract_llvm_stats` по всем ``path`` из ``self.df``
+        и возвращает объединённый DataFrame (исходные метаданные +
+        статистики по опкодам).
 
+        :return: ``pandas.DataFrame``.
+        """
         feature_rows_stats = []
 
         for i, row in self.df.iterrows():
@@ -158,10 +211,17 @@ class Representations:
         )
         return data_stats
 
-    
-
     def extract_opcode_sequence(self, path):
+        """
+        Возвращает последовательность опкодов инструкций LLVM IR
+        (порядок: функции → базовые блоки → инструкции).
 
+        Учитываются только опкоды из ``self.OPCODES`` и только
+        не-декларационные функции.
+
+        :param path: путь к LLVM IR
+        :return: список строк-опкодов.
+        """
         opcode_set = set(self.OPCODES)
 
         with load_module(path) as module:
@@ -177,16 +237,23 @@ class Representations:
 
             return sequence
 
-    
     def llvm_tf_idf_opcode_df_maker(self):
+        """
+        Строит TF-IDF-признаки по n-граммам (1..2) опкодов LLVM IR
+        для каждого образца из ``self.df``.
 
+        :return: DataFrame с исходными колонками и разреженными
+                 TF-IDF-колонками.
+        """
+
+        # Трабл пока еще не доделал(( надо сделать разделение на треин тст и возвращать объект векторизатора тфидф
         opcode_texts = []
 
         for path in self.df["path"]:
             seq = self.extract_opcode_sequence(path)
             opcode_texts.append(" ".join(seq))
 
-        opcode_texts_tfidf = pd.DataFrame(opcode_texts)
+        # opcode_texts_tfidf = pd.DataFrame(opcode_texts)
 
         tfidf = TfidfVectorizer(
             tokenizer=str.split,
@@ -211,9 +278,16 @@ class Representations:
 
         return df_tfidf
 
-
     def extract_cfg_features(self, path):
+        """
+        Извлекает агрегированные признаки графа потока управления (CFG):
+        число функций, блоков, рёбер, цикломатическую сложность,
+        количество условных/безусловных ветвлений, switch, return,
+        а также производные отношения (рёбра/узел, инструкции/блок и т.д.).
 
+        :param path: путь к LLVM IR
+        :return: словарь с CFG-признаками.
+        """
         functions = 0
         nodes = 0
         edges = 0
@@ -309,8 +383,7 @@ class Representations:
 
         return cfg_df
 
-
-    # ДЕЛАЮ AUTOPHASE https://github.com/ucb-bar/autophase  
+    # ДЕЛАЮ AUTOPHASE https://github.com/ucb-bar/autophase
 
         """
         Индекс	Признак	Источник в коде
@@ -387,7 +460,7 @@ class Representations:
             "udiv", "sdiv", "fdiv", "urem", "srem", "frem",
             "shl", "lshr", "ashr", "and", "or", "xor",
         }
-        # Approximate modern LLVM UnaryInstruction class membership.
+
         unary_ops = {
             "fneg", "alloca", "load", "va_arg", "extractvalue", "freeze",
             "trunc", "zext", "sext", "fptrunc", "fpext", "fptoui",
@@ -395,16 +468,29 @@ class Representations:
             "bitcast", "addrspacecast",
         }
         opcode_features = {
-            "ashr": "NumAShrInst", "add": "NumAddInst",
-            "alloca": "NumAllocaInst", "and": "NumAndInst",
-            "bitcast": "NumBitCastInst", "br": "NumBrInst",
-            "call": "NumCallInst", "getelementptr": "NumGetElementPtrInst",
-            "icmp": "NumICmpInst", "lshr": "NumLShrInst",
-            "load": "NumLoadInst", "mul": "NumMulInst", "or": "NumOrInst",
-            "phi": "NumPHIInst", "ret": "NumRetInst", "sext": "NumSExtInst",
-            "select": "NumSelectInst", "shl": "NumShlInst",
-            "store": "NumStoreInst", "sub": "NumSubInst",
-            "trunc": "NumTruncInst", "xor": "NumXorInst", "zext": "NumZExtInst",
+            "ashr": "NumAShrInst",
+            "add": "NumAddInst",
+            "alloca": "NumAllocaInst",
+            "and": "NumAndInst",
+            "bitcast": "NumBitCastInst",
+            "br": "NumBrInst",
+            "call": "NumCallInst",
+            "getelementptr": "NumGetElementPtrInst",
+            "icmp": "NumICmpInst",
+            "lshr": "NumLShrInst",
+            "load": "NumLoadInst",
+            "mul": "NumMulInst",
+            "or": "NumOrInst",
+            "phi": "NumPHIInst",
+            "ret": "NumRetInst",
+            "sext": "NumSExtInst",
+            "select": "NumSelectInst",
+            "shl": "NumShlInst",
+            "store": "NumStoreInst",
+            "sub": "NumSubInst",
+            "trunc": "NumTruncInst",
+            "xor": "NumXorInst",
+            "zext": "NumZExtInst",
         }
 
         with load_module(path) as module:
@@ -416,7 +502,6 @@ class Representations:
                 blocks = list(function.blocks)
                 instructions = {b: list(b.instructions) for b in blocks}
 
-                # CFG: keep edge multiplicity (e.g. repeated switch targets).
                 succ_map = {}
                 pred_count = Counter()
                 for block in blocks:
@@ -456,8 +541,7 @@ class Representations:
 
                     phi_count = 0
                     phi_args = 0
-                    # Preserve the convention of the supplied Python port:
-                    # count blocks whose first instruction is PHI.
+
                     f["BeginPhi"] += int(insts[0].opcode == "phi")
 
                     for inst in insts:
@@ -483,11 +567,11 @@ class Representations:
                             f["numConstZeroes"] += int(value == 0)
                             f["numConstOnes"] += int(value == 1)
 
-                        # Convention: all call instructions returning scalar int.
                         if op == "call" and inst.type.type_kind == llvm.TypeKind.integer:
                             f["returnInt"] += 1
 
-                        if op in binary_ops and any(o.is_constant for o in operands):
+                        if op in binary_ops and any(
+                                o.is_constant for o in operands):
                             f["binaryConstArg"] += 1
                         if op in unary_ops:
                             f["testUnary"] += 1
@@ -499,7 +583,7 @@ class Representations:
                     f["BBNumArgsLo"] += int(1 <= phi_args <= 5)
                     f["BBNumArgsHi"] += int(phi_args > 5)
 
-        for op, name in opcode_features.items():
+        for name, op in self.AUTOPHASE_OPCODES.items():
             f[name] = opcodes[op]
         f["TotalMemInst"] = sum(opcodes[op] for op in mem_ops)
 
@@ -510,7 +594,6 @@ class Representations:
         Прогоняет auto_phase по всем путям self.df и возвращает DataFrame
         с колонками ap_0..ap_55, склеенный с исходными колонками.
         """
-
 
         rows = []
         for path in self.df["path"]:
@@ -527,9 +610,17 @@ class Representations:
         )
         return pd.concat([self.df, features_df], axis=1)
 
-
     def ir2vec_embedding(self, path, mode="sym", dim=300):
+        """
+        Запускает бинарь IR2Vec и возвращает вектор-эмбеддинг программы.
 
+        :param path: путь к LLVM IR
+        :param mode: ``"sym"`` (символический) или ``"fa"`` (flow-aware)
+        :param dim: размерность эмбеддинга (75, 100 или 300)
+        :return: ``numpy.ndarray`` формы ``(dim,)``
+        :raises ValueError: при неизвестном режиме/размерности или
+                            некорректном результате.
+        """
         if mode not in ("sym", "fa"):
             raise ValueError(f"Unknown mode: {mode}")
 
@@ -568,18 +659,34 @@ class Representations:
 
             return vector
 
-    
-
     def ir2vec_symbolic(self, path):
+        """
+        Возвращает символический IR2Vec-эмбеддинг (mode="sym", dim=300).
+
+        :param path: путь к LLVM IR
+        :return: ``numpy.ndarray`` формы ``(300,)``
+        """
         return self.ir2vec_embedding(path, mode="sym")
 
-
     def ir2vec_flow_aware(self, path):
+        """
+        Возвращает flow-aware IR2Vec-эмбеддинг (mode="fa", dim=300).
+
+        :param path: путь к LLVM IR
+        :return: ``numpy.ndarray`` формы ``(300,)``
+        """
         return self.ir2vec_embedding(path, mode="fa")
 
-
     def ir2vec_df_maker(self, mode="sym", dim=300):
+        """
+        Строит DataFrame с IR2Vec-эмбеддингами для всех ``path`` из
+        ``self.df``.
 
+        :param mode: ``"sym"`` или ``"fa"``
+        :param dim: размерность эмбеддинга (75/100/300)
+        :return: DataFrame с исходными колонками и ``dim`` новыми
+                 колонками ``ir2vec_{mode}_{i}``.
+        """
         rows = []
 
         for path in self.df["path"]:
@@ -599,9 +706,18 @@ class Representations:
 
         return pd.concat([self.df, features], axis=1)
 
-
     def extract_cfg_graph(self, path):
+        """
+        Строит CFG в виде ``networkx.MultiDiGraph``.
 
+        Вершины — базовые блоки (ключ ``(func_name, block_index)``),
+        рёбра — переходы между блоками. Для каждой вершины сохраняются
+        атрибуты: список опкодов, счётчики, терминатор, признак входа/
+        выхода, степени захода/исхода.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx.MultiDiGraph``.
+        """
         graph = nx.MultiDiGraph()
 
         with load_module(path) as module:
@@ -644,7 +760,7 @@ class Representations:
                         is_entry=(i == 0)
                     )
 
-                # 2. Создание рёбер
+                # создание рёбер
 
                 for block in blocks:
 
@@ -661,7 +777,7 @@ class Representations:
                                 terminator=terminator.opcode
                             )
 
-        # 3. Дополнительные атрибуты
+        # дополнительные атрибуты
 
         for node in graph.nodes:
 
@@ -675,9 +791,13 @@ class Representations:
 
         return graph
 
-
     def cfg_graph_df_maker(self):
+        """
+        Строит CFG для каждого образца и возвращает DataFrame с колонкой
+        ``cfg_graph`` (граф на строку).
 
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["cfg_graph"] = [
@@ -690,14 +810,17 @@ class Representations:
 
         return df
 
-    
-    def extract_icfg_graph(self, path):
-        # LLVM IR -> SVF -> NetworkX
-        pass
-
+    # def extract_icfg_graph(self, path):
+    #    # LLVM IR -> SVF -> NetworkX заглушка
+    #    pass
 
     def icfg_graph_df_maker(self):
+        """
+        Строит ICFG для каждого образца и возвращает DataFrame с колонкой
+        ``icfg_graph``.
 
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["icfg_graph"] = [
@@ -710,9 +833,14 @@ class Representations:
 
         return df
 
-
     def extract_svf_graphs(self, path):
+        """
+        Запускает SVF (wpa) и парсит три графа: ICFG, call graph и SVFG.
 
+        :param path: путь к LLVM IR
+        :return: словарь с ключами ``icfg_graph``, ``call_graph``,
+                 ``svfg_graph`` — соответствующие ``networkx``-графы.
+        """
         path = Path(path).resolve()
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -757,7 +885,14 @@ class Representations:
             return graphs
 
     def svf_graphs_df_maker(self):
+        """
+        Прогоняет :meth:`extract_svf_graphs` по всем ``path`` из ``self.df``
+        и возвращает DataFrame, в котором каждая колонка-граф
+        (``icfg_graph``, ``call_graph``, ``svfg_graph``) содержит
+        объект графа для соответствующего образца.
 
+        :return: ``pandas.DataFrame``.
+        """
         rows = []
 
         for path in tqdm(
@@ -779,19 +914,43 @@ class Representations:
         )
 
     def extract_icfg_graph(self, path):
+        """
+        Извлекает ICFG (interprocedural CFG) через SVF.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx``-граф ICFG.
+        """
         return self.extract_svf_graphs(path)["icfg_graph"]
 
-
     def extract_call_graph(self, path):
+        """
+        Извлекает call graph через SVF.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx``-граф вызовов.
+        """
         return self.extract_svf_graphs(path)["call_graph"]
 
-
     def extract_svfg_graph(self, path):
+        """
+        Извлекает SVFG (sparse value-flow graph) через SVF.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx``-граф SVFG.
+        """
         return self.extract_svf_graphs(path)["svfg_graph"]
 
-
     def extract_dfg_graph(self, path):
+        """
+        Строит граф зависимостей по данным (DFG) в виде MultiDiGraph.
 
+        Вершины — аргументы функций (``(func_name, "arg", i)``) и
+        инструкции (``(func_name, "inst", block_idx, inst_idx)``).
+        Рёбра — def-use связи между SSA-значениями и их потребителями.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx.MultiDiGraph``.
+        """
         graph = nx.MultiDiGraph()
 
         with load_module(path) as module:
@@ -863,7 +1022,12 @@ class Representations:
         return graph
 
     def dfg_graph_df_maker(self):
+        """
+        Строит DFG для каждого образца и возвращает DataFrame с колонкой
+        ``dfg_graph``.
 
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["dfg_graph"] = [
@@ -876,9 +1040,19 @@ class Representations:
 
         return df
 
-
     def extract_pdg_graph(self, path):
+        """
+        Строит граф программных зависимостей (PDG) как объединение
+        DFG (data-зависимости) и control-зависимостей, вычисленных
+        по постдоминаторам CFG.
 
+        Контрольные зависимости переносятся на уровень инструкций:
+        последняя инструкция управляющего блока → все инструкции
+        зависимых блоков.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx.MultiDiGraph`` (PDG).
+        """
         cfg = self.extract_cfg_graph(path)
         pdg = self.extract_dfg_graph(path)
 
@@ -1030,7 +1204,12 @@ class Representations:
         return pdg
 
     def pdg_graph_df_maker(self):
+        """
+        Строит PDG для каждого образца и возвращает DataFrame с колонкой
+        ``pdg_graph``.
 
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["pdg_graph"] = [
@@ -1043,10 +1222,24 @@ class Representations:
 
         return df
 
-
-
     def extract_programl_graph(self, path):
+        """
+        Строит граф, вдохновлённый ProGraML: вершины трёх типов
+        (``instruction``, ``variable``, ``constant``), рёбра типов
+        ``control``, ``data``, ``call``.
 
+        Учитываются:
+          * аргументы функций и SSA-значения как ``variable``;
+          * аргументы-константы как ``constant``;
+          * переходы внутри базового блока и между блоками;
+          * def-use (``data``/``use``) и дефиниции (``data``/``definition``);
+          * вызовы и возвраты (``call``/``call`` и ``call``/``return``);
+          * неразрешённые вызовы (внешние) помечаются
+            ``external``-вершинами и счётчиком ``unresolved_calls``.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx.MultiDiGraph``.
+        """
         graph = nx.MultiDiGraph()
 
         graph.graph["graph_type"] = "ProGraML-like"
@@ -1210,7 +1403,8 @@ class Representations:
                     if operand.value_kind == llvm.ValueKind.metadata_as_value:
                         continue
 
-                    if direct_callee is not None and position == len(operands) - 1:
+                    if direct_callee is not None and position == len(
+                            operands) - 1:
                         continue
 
                     if operand in value_ids:
@@ -1295,9 +1489,13 @@ class Representations:
 
         return graph
 
-
     def programl_graph_df_maker(self):
+        """
+        Строит ProGraML-подобный граф для каждого образца и возвращает
+        DataFrame с колонкой ``programl_graph``.
 
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["programl_graph"] = [
@@ -1310,9 +1508,16 @@ class Representations:
 
         return df
 
-
     def extract_vfg_graph(self, path):
+        """
+        Извлекает VFG (value-flow graph) с помощью ``svf-ex``.
 
+        Сначала LLVM IR компилируется в биткод (``llvm-as``), затем
+        запускается ``svf-ex``, после чего парсится ``vfg_full.dot``.
+
+        :param path: путь к LLVM IR
+        :return: ``networkx``-граф VFG.
+        """
         path = Path(path).resolve()
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1358,7 +1563,12 @@ class Representations:
             return graph
 
     def vfg_graph_df_maker(self):
+        """
+        Строит VFG для каждого образца и возвращает DataFrame с колонкой
+        ``vfg_graph``.
 
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["vfg_graph"] = [
@@ -1371,10 +1581,21 @@ class Representations:
 
         return df
 
-
-
     def extract_ast_graph(self, path, extra_args=()):
+        """
+        Строит граф AST исходного C/C++-файла через
+        ``clang -Xclang -ast-dump=json``.
 
+        Отбираются только FunctionDecl/CXXMethodDecl/... из
+        соответствующего LLVM-модуля. В корне графа (вершина 0)
+        создаётся фиктивный ``ModuleRoot``, а найденные функции
+        подвешиваются к нему.
+
+        :param path: путь к LLVM IR (для определения исходника и его
+                     варианта ``good``/``bad``)
+        :param extra_args: дополнительные флаги компилятора
+        :return: ``networkx.DiGraph``.
+        """
         path = Path(path).resolve()
 
         # 1. Получаем исходный файл и функции LLVM
@@ -1555,9 +1776,14 @@ class Representations:
 
         return graph
 
-
     def ast_graph_df_maker(self, extra_args=()):
+        """
+        Строит AST-граф для каждого образца и возвращает DataFrame
+        с колонкой ``ast_graph``.
 
+        :param extra_args: дополнительные флаги компилятора
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["ast_graph"] = [
@@ -1570,9 +1796,23 @@ class Representations:
 
         return df
 
-
     def extract_cpg_graph(self, path, extra_args=()):
+        """
+        Строит Code Property Graph (CPG) через Joern.
 
+        Последовательность шагов:
+          1. Извлечение исходного файла из LLVM-модуля.
+          2. Копирование файла во временный каталог.
+          3. ``joern-parse`` → CPG-бинарь.
+          4. ``joern-export --format graphml`` → GraphML.
+          5. Чтение GraphML в ``networkx.MultiDiGraph``.
+
+        :param path: путь к LLVM IR (вариант ``good``/``bad``)
+        :param extra_args: дополнительные аргументы Joern
+        :return: ``networkx.MultiDiGraph`` (CPG).
+        :raises RuntimeError: если Joern не найден/упал или экспорт
+                              вернул неожиданное число GraphML-файлов.
+        """
         path = Path(path).resolve()
 
         # 1. Получаем исходный C/C++ файл
@@ -1730,9 +1970,13 @@ class Representations:
 
             return graph
 
-
     def cpg_graph_df_maker(self):
+        """
+        Строит CPG для каждого образца и возвращает DataFrame с колонкой
+        ``cpg_graph``.
 
+        :return: ``pandas.DataFrame``.
+        """
         df = self.df.copy()
 
         df["cpg_graph"] = [
@@ -1745,18 +1989,38 @@ class Representations:
 
         return df
 
- 
+    @staticmethod
+    def _token(G, node):
+        return G.nodes[node]["node_type"]
 
+    @staticmethod
+    def _node_label(G, node):
 
-    def extract_code2vec_contexts(
-        self,
-        G,
-        max_contexts=200,
-        max_length=8,
-        max_width=2,
-        seed=42
-    ):
+        data = G.nodes[node]
 
+        kind = data["node_type"]
+        opcode = data.get("opcode", "")
+
+        return f"{kind}:{opcode}" if opcode else kind
+
+    def extract_code2vec_contexts(self, G, max_contexts=200, max_length=8, max_width=2, seed=42):
+        """
+        Извлекает контексты путей в стиле code2vec из AST-графа ``G``.
+
+        Для каждой функции (поддерева ModuleRoot) рассматриваются пары
+        листьев; для каждой пары находится ближайший общий предок (LCA),
+        и если длина пути и «ширина» (разница позиций детей LCA) в
+        пределах ограничений, формируется контекст
+        ``(token(start), ast_path, token(end))``, где ``ast_path`` —
+        кортеж меток узлов с указанием направления (``↑``/``↓``).
+
+        :param G: AST-граф (``networkx.DiGraph`` с ``ModuleRoot`` в 0)
+        :param max_contexts: максимум контекстов на граф
+        :param max_length: максимальная длина пути
+        :param max_width: максимальная «ширина» пути (разница позиций)
+        :param seed: зерно ГПСЧ для воспроизводимой выборки пар
+        :return: список кортежей-контекстов.
+        """
         rng = random.Random(seed)
 
         contexts = []
@@ -1765,21 +2029,6 @@ class Representations:
             dst: src
             for src, dst in G.edges()
         }
-
-        def token(node):
-
-            data = G.nodes[node]
-
-            return data["node_type"]
-
-        def node_label(node):
-
-            data = G.nodes[node]
-
-            kind = data["node_type"]
-            opcode = data.get("opcode", "")
-
-            return f"{kind}:{opcode}" if opcode else kind
 
         # Обрабатываем каждую функцию отдельно.
         # Вершина 0 — наш ModuleRoot.
@@ -1878,21 +2127,21 @@ class Representations:
                 # Кодируем направление пути
 
                 up = tuple(
-                    node_label(n) + "↑"
+                    Representations._node_label(n) + "↑"
                     for n in a[:ia]
                 )
 
                 down = tuple(
-                    "↓" + node_label(n)
+                    "↓" + Representations._node_label(n)
                     for n in reversed(b[:ib])
                 )
 
-                ast_path = up + (node_label(lca),) + down
+                ast_path = up + (Representations._node_label(lca),) + down
 
                 context = (
-                    token(start),
+                    Representations._token(start),
                     ast_path,
-                    token(end)
+                    Representations._token(end)
                 )
 
                 function_contexts.append(context)
@@ -1911,9 +2160,15 @@ class Representations:
 
         return contexts
 
-
     def code2vec_contexts_df_maker(self, ast_df):
+        """
+        Извлекает code2vec-контексты для каждого AST-графа из ``ast_df``
+        и возвращает DataFrame с колонкой ``path_contexts``.
 
+        :param ast_df: DataFrame с колонкой ``ast_graph``
+        :return: DataFrame без колонки ``ast_graph``, но с добавленной
+                 ``path_contexts``.
+        """
         df = ast_df.drop(columns=["ast_graph"]).copy()
 
         df["path_contexts"] = [
