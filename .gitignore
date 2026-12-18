@@ -14,3 +14,4 @@ SVF/
 code2vec/
 *.zip
 .ruff_cache/
+CompilerGym/

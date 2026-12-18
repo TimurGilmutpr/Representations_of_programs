@@ -52,6 +52,65 @@ class Representations:
     code2vec-контекстов.
     """
 
+    AUTOPHASE_FEATURE_NAMES = (
+        "BBNumArgsHi",
+        "BBNumArgsLo",
+        "onePred",
+        "onePredOneSuc",
+        "onePredTwoSuc",
+        "oneSuccessor",
+        "twoPred",
+        "twoPredOneSuc",
+        "twoEach",
+        "twoSuccessor",
+        "morePreds",
+        "BB03Phi",
+        "BBHiPhi",
+        "BBNoPhi",
+        "BeginPhi",
+        "BranchCount",
+        "returnInt",
+        "CriticalCount",
+        "NumEdges",
+        "const32Bit",
+        "const64Bit",
+        "numConstZeroes",
+        "numConstOnes",
+        "UncondBranches",
+        "binaryConstArg",
+        "NumAShrInst",
+        "NumAddInst",
+        "NumAllocaInst",
+        "NumAndInst",
+        "BlockMid",
+        "BlockLow",
+        "NumBitCastInst",
+        "NumBrInst",
+        "NumCallInst",
+        "NumGetElementPtrInst",
+        "NumICmpInst",
+        "NumLShrInst",
+        "NumLoadInst",
+        "NumMulInst",
+        "NumOrInst",
+        "NumPHIInst",
+        "NumRetInst",
+        "NumSExtInst",
+        "NumSelectInst",
+        "NumShlInst",
+        "NumStoreInst",
+        "NumSubInst",
+        "NumTruncInst",
+        "NumXorInst",
+        "NumZExtInst",
+        "TotalBlocks",
+        "TotalInsts",
+        "TotalMemInst",
+        "TotalFuncs",
+        "ArgsPhi",
+        "testUnary",
+    )
+
     def __init__(self, df_path):
         """
         Инициализирует объект, читает входной CSV и настраивает пути
@@ -365,7 +424,7 @@ class Representations:
             )
         }
 
-    def llvm_sfg_df_maker(self):
+    def llvm_cfg_df_maker(self):
 
         cfg_rows = []
 
@@ -449,6 +508,9 @@ class Representations:
         """
         Извлечение 56 признаков AutoPhase из LLVM IR (порт InstCount.cc).
         Порядок признаков строго соответствует таблице 2 статьи AutoPhase.
+
+        https://github.com/facebookresearch/CompilerGym/blob/development/compiler_gym/third_party/autophase/InstCount.cc
+        ориентировался на это попытался все скопировать
         """
         f = Counter()
         opcodes = Counter()
@@ -467,31 +529,7 @@ class Representations:
             "fptosi", "uitofp", "sitofp", "ptrtoint", "inttoptr",
             "bitcast", "addrspacecast",
         }
-        opcode_features = {
-            "ashr": "NumAShrInst",
-            "add": "NumAddInst",
-            "alloca": "NumAllocaInst",
-            "and": "NumAndInst",
-            "bitcast": "NumBitCastInst",
-            "br": "NumBrInst",
-            "call": "NumCallInst",
-            "getelementptr": "NumGetElementPtrInst",
-            "icmp": "NumICmpInst",
-            "lshr": "NumLShrInst",
-            "load": "NumLoadInst",
-            "mul": "NumMulInst",
-            "or": "NumOrInst",
-            "phi": "NumPHIInst",
-            "ret": "NumRetInst",
-            "sext": "NumSExtInst",
-            "select": "NumSelectInst",
-            "shl": "NumShlInst",
-            "store": "NumStoreInst",
-            "sub": "NumSubInst",
-            "trunc": "NumTruncInst",
-            "xor": "NumXorInst",
-            "zext": "NumZExtInst",
-        }
+
 
         with load_module(path) as module:
             for function in module.functions:
@@ -1649,7 +1687,7 @@ class Representations:
         if support_dir is None:
             raise FileNotFoundError("testcasesupport not found")
 
-        # 4. Получаем AST через Clang
+        # 4. Получаем AST из Clang из субпроцесса
 
         result = subprocess.run(
             [
@@ -2127,21 +2165,23 @@ class Representations:
                 # Кодируем направление пути
 
                 up = tuple(
-                    Representations._node_label(n) + "↑"
+                    self._node_label(G, n) + "↑"
                     for n in a[:ia]
                 )
 
                 down = tuple(
-                    "↓" + Representations._node_label(n)
+                    "↓" + self._node_label(G, n)
                     for n in reversed(b[:ib])
                 )
 
-                ast_path = up + (Representations._node_label(lca),) + down
+                ast_path = (
+                    up + (self._node_label(G, lca),) + down
+                )
 
                 context = (
-                    Representations._token(start),
+                    self._token(G, start),
                     ast_path,
-                    Representations._token(end)
+                    self._token(G, end)
                 )
 
                 function_contexts.append(context)

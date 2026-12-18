@@ -3,7 +3,7 @@
 import numpy as np
 import torch
 import torch.nn as nn
-
+#несколько моддифицировал их подход, т.к. они в ориг статье предсказывают для бенчмарка оптимальное имя функции, а мне надо гуд бэд метки размечать
 
 class Code2Vec(nn.Module):
     def __init__(
