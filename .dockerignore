@@ -1,0 +1,44 @@
+# Исключаем всё
+**
+
+# Файлы, необходимые для сборки
+!Dockerfile
+!.dockerignore
+!README.md
+!pyproject.toml
+!requirements.txt
+!lib_test_10.ipynb
+
+# Библиотека
+!prog_repr/
+!prog_repr/**
+
+# Патчи
+!patches/
+!patches/**
+
+# Скрипты подготовки датасета
+!docker/
+!docker/dataset/
+!docker/dataset/**
+
+# Исключения внутри разрешённых каталогов
+**/__pycache__/
+**/.ipynb_checkpoints/
+**/*.egg-info/
+**/.pytest_cache/
+**/.ruff_cache/
+
+**/*.pyc
+**/*.log
+**/*.zip
+**/*.pkl.gz
+**/*.xlsx
+**/*_copy*
+
+# Конфиденциальные файлы
+**/*.pem
+**/*.key
+**/*.env
+**/.env
+**/.env.*
