@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "prog-repr"
 version = "0.1.0"
 description = "Program representations for dissertation research"
-requires-python = "3.11"
+requires-python = ">=3.11"
 
 [tool.setuptools.packages.find]
 include = ["prog_repr*"]
