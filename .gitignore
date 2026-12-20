@@ -16,3 +16,4 @@ code2vec/
 .ruff_cache/
 CompilerGym/
 *_copy*
+lib_test new.ipynb
