@@ -1,3 +1,5 @@
+#to do в блоке проджект разные импорты сделать чтобы все работало автоматом
+
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
@@ -9,7 +11,9 @@ description = "Program representations for dissertation research"
 requires-python = ">=3.11"
 
 [tool.setuptools.packages.find]
-include = ["prog_repr*"]
+where = ["."]
+include = ["prog_repr", "prog_repr.*"]
+namespaces = false
 
 
 [tool.autopep8]
