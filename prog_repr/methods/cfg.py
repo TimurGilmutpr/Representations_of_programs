@@ -7,7 +7,7 @@ from llvmlite import binding as llvm
 from ..core.sample import ProgramSample
 from ..core.method import RepresentationMethod
 from ..utils.llvm import load_module
-
+from ..core.specification import RepresentationSpec
 
 class CFGMethod(RepresentationMethod[nx.MultiDiGraph]):
 
@@ -17,7 +17,7 @@ class CFGMethod(RepresentationMethod[nx.MultiDiGraph]):
 
         return (
             path is not None
-            and path.suffix.lower() in {".ll", ".bc"}
+            and path.suffix.lower() in self.spec.input_formats
             and path.is_file()
         )
 
@@ -29,7 +29,17 @@ class CFGMethod(RepresentationMethod[nx.MultiDiGraph]):
             )
 
         return self.extract_cfg_graph(sample.ir_path)
+    
+    @property
+    def spec(self) -> RepresentationSpec:
 
+        return RepresentationSpec(
+            name="cfg",
+            input_formats=(".ll", ".bc"),
+            output_format="graph",
+            output_type=nx.MultiDiGraph
+        )
+    
     def extract_cfg_graph(self, path: Path) -> nx.MultiDiGraph:
         
         """
