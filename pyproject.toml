@@ -1,5 +1,5 @@
 #to do в блоке проджект разные импорты сделать чтобы все работало автоматом
-
+#готовая
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
@@ -7,17 +7,43 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "prog-repr"
 version = "0.1.0"
-description = "Program representations for dissertation research"
+description = "Program representations for static analysis"
+readme = "README.md"
 requires-python = ">=3.11"
+authors = [{name = "Timur Gilmutdinov"}]
+dependencies = [
+    "numpy",
+    "pandas",
+    "networkx",
+    "llvmlite==0.50.0",
+    "scipy",
+    "scikit-learn",
+    "pydot",
+    "torch",
+]
+
+[project.optional-dependencies]
+notebook = [
+    "ipykernel",
+    "openpyxl",
+    "matplotlib",
+    "tqdm",
+]
+dev = [
+    "pytest",
+    "autopep8",
+]
+
+[project.urls]
+Repository = "https://github.com/TimurGilmutpr/Representations_of_programs"
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["prog_repr", "prog_repr.*"]
 namespaces = false
 
-
 [tool.autopep8]
 max_line_length = 88
 in-place = true
 recursive = true
-exclude = "IR2Vec,SVF,code2vec,ml-guided-static-analysis,dataset,generated_data,.git,.venv,venv,__pycache__,.ipynb_checkpoints"
+exclude = "IR2Vec,SVF,code2vec,ml-guided-static-analysis,CompilerGym,dataset,generated_data,.git,.venv,venv,__pycache__,.ipynb_checkpoints"

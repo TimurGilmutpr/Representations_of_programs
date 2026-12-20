@@ -1,4 +1,4 @@
-from .cfg import CFGMethod
+from .cfg import CFGMethod, CFGFeaturesMethod
 from .ir2vec import IR2VecMethod
 from .tfidf import TFIDFMethod
 from .opcode_sequence import OpcodeSequenceMethod
@@ -20,6 +20,7 @@ from .code2vec_embedding import Code2VecEmbeddingMethod
 from .programl import ProGraMLMethod
 __all__ = [
     "CFGMethod",
+    "CFGFeaturesMethod",
     "IR2VecMethod",
     "TFIDFMethod",
     "OpcodeSequenceMethod",

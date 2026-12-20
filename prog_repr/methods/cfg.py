@@ -125,3 +125,106 @@ class CFGMethod(RepresentationMethod[nx.MultiDiGraph]):
             )
 
         return graph
+
+
+class CFGFeaturesMethod(
+    RepresentationMethod[dict[str, int | float]]
+):
+
+    def __init__(self, cfg_method: CFGMethod | None = None):
+
+        self.cfg_method = (
+            cfg_method
+            if cfg_method is not None
+            else CFGMethod()
+        )
+
+    @property
+    def spec(self) -> RepresentationSpec:
+
+        return RepresentationSpec(
+            name="cfg_features",
+            input_formats=self.cfg_method.spec.input_formats,
+            output_format="features",
+            output_type=dict
+        )
+
+    def supports(self, sample: ProgramSample) -> bool:
+
+        return self.cfg_method.supports(sample)
+
+    def transform(
+        self,
+        sample: ProgramSample
+    ) -> dict[str, int | float]:
+
+        graph = self.cfg_method.transform(sample)
+
+        return self.transform_graph(graph)
+
+    def transform_graph(
+        self,
+        graph: nx.MultiDiGraph
+    ) -> dict[str, int | float]:
+
+        functions = set()
+
+        nodes = graph.number_of_nodes()
+        edges = graph.number_of_edges()
+
+        total_instructions = 0
+
+        conditional_branches = 0
+        unconditional_branches = 0
+        switches = 0
+        returns = 0
+        cyclomatic = 0
+
+        for node, data in graph.nodes(data=True):
+
+            functions.add(data["function"])
+
+            total_instructions += data["instruction_count"]
+
+            terminator = data["terminator"]
+
+            n_successors = graph.out_degree(node)
+
+            cyclomatic += max(0, n_successors - 1)
+
+            if terminator == "br":
+
+                if n_successors == 2:
+                    conditional_branches += 1
+
+                elif n_successors == 1:
+                    unconditional_branches += 1
+
+            elif terminator == "switch":
+                switches += 1
+
+            elif terminator == "ret":
+                returns += 1
+
+        functions_count = len(functions)
+
+        cyclomatic += functions_count
+
+        return {
+            "functions": functions_count,
+            "cfg_nodes": nodes,
+            "cfg_edges": edges,
+            "cyclomatic": cyclomatic,
+            "instructions": total_instructions,
+            "conditional_branches": conditional_branches,
+            "unconditional_branches": unconditional_branches,
+            "switches": switches,
+            "returns": returns,
+            "edges_per_node": edges / nodes if nodes else 0.0,
+            "instructions_per_block": (
+                total_instructions / nodes if nodes else 0.0
+            ),
+            "blocks_per_function": (
+                nodes / functions_count if functions_count else 0.0
+            )
+        }

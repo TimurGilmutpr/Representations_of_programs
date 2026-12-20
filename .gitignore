@@ -17,3 +17,8 @@ code2vec/
 CompilerGym/
 *_copy*
 lib_test new.ipynb
+
+*.egg-info/
+build/
+dist/
+.pytest_cache/
