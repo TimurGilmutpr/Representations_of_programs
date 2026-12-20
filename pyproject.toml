@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prog-repr"
+version = "0.1.0"
+description = "Program representations for dissertation research"
+requires-python = "3.11"
+
+[tool.setuptools.packages.find]
+include = ["prog_repr*"]
+
+
+[tool.autopep8]
+max_line_length = 88
+in-place = true
+recursive = true
+exclude = "IR2Vec,SVF,code2vec,ml-guided-static-analysis,dataset,generated_data,.git,.venv,venv,__pycache__,.ipynb_checkpoints"

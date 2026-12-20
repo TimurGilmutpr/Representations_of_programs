@@ -442,7 +442,7 @@ class Representations:
 
         return cfg_df
 
-    # ДЕЛАЮ AUTOPHASE https://github.com/ucb-bar/autophase
+    # ДЕЛАЮ AUTOPHASE
 
         """
         Индекс	Признак	Источник в коде
@@ -849,7 +849,7 @@ class Representations:
         return df
 
     # def extract_icfg_graph(self, path):
-    #    # LLVM IR -> SVF -> NetworkX заглушка
+    #    # LLVM IR -> SVF -> NetworkX заглушка т.к. см ниже там будет реализация
     #    pass
 
     def icfg_graph_df_maker(self):
