@@ -34,15 +34,15 @@ docker run -d \
 
 ## Поддерживаемые представления
 
-| Тип | Представления |
-| --- | --- |
-| Статистические | LLVM Statistics, CFG Statistics, AutoPhase-based |
-| Последовательности | Opcode Sequence |
-| Векторные | Opcode TF-IDF, IR2Vec (Symbolic / Flow-Aware), Code2Vec embedding |
-| Графовые | CFG, ICFG, DFG, PDG, Call Graph, VFG, SVFG, AST, CPG, ProGraML-like |
-| Контексты путей | Code2Vec contexts |
+| Представления |
+| --- |
+| LLVM Statistics, CFG Statistics, AutoPhase-based |
+| Opcode Sequence |
+| Opcode TF-IDF, IR2Vec (Symbolic / Flow-Aware), Code2Vec embedding |
+| CFG, ICFG, DFG, PDG, Call Graph, VFG, SVFG, AST, CPG, ProGraML-like |
+| Code2Vec contexts |
 
-AutoPhase, ProGraML-like и Code2Vec адаптированы под задачи проекта. Для TF-IDF и обучаемых эмбеддингов параметры и словари следует формировать на обучающей выборке.
+
 
 ## Пример использования
 
