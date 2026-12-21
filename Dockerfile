@@ -109,5 +109,5 @@ RUN python -m pip install --no-cache-dir -e ".[notebook,dev]" \
     && python -m ipykernel install --user --name disser_env --display-name "Python (disser_env)"
 
 EXPOSE 8888
-
-CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--certfile=/home/dev/mycert.pem", "--keyfile=/home/dev/mykey.key"]
+RUN echo 'exec bash' >> /home/dev/.profile
+CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser"]
