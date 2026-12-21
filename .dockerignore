@@ -8,7 +8,7 @@
 !pyproject.toml
 !requirements.txt
 !lib_test_10.ipynb
-
+!lib_test_all.ipynb
 # Библиотека
 !prog_repr/
 !prog_repr/**
@@ -17,10 +17,6 @@
 !patches/
 !patches/**
 
-# Скрипты подготовки датасета
-!docker/
-!docker/dataset/
-!docker/dataset/**
 
 # Исключения внутри разрешённых каталогов
 **/__pycache__/

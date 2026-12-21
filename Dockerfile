@@ -1,7 +1,5 @@
-# Используем свежий образ с Ubuntu 24.04 и CUDA 13.2
 FROM nvidia/cuda:13.2.0-base-ubuntu24.04
 
-# Отключаем интерактивные запросы apt
 ENV DEBIAN_FRONTEND=noninteractive
 ARG BUILD_JOBS=12
 ARG JOERN_VERSION=v4.0.715
@@ -9,7 +7,6 @@ ARG TORCH_INDEX_URL=""
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Системные зависимости и LLVM 21
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl wget gnupg bzip2 unzip zip xz-utils git \
     build-essential cmake ninja-build tcl \
@@ -26,7 +23,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        llvm-21 llvm-21-dev llvm-21-tools clang-21 \
     && rm -rf /var/lib/apt/lists/*
 
-# Miniconda и Python 3.11
 ENV CONDA_DIR=/opt/conda
 
 RUN curl -fsSL https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh \
@@ -37,7 +33,6 @@ RUN curl -fsSL https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_6
        -n disser_env python=3.11 pip \
     && "${CONDA_DIR}/bin/conda" clean -afy
 
-# PATH важен для prepare_dataset.sh: clang, clang++ и llvm-config должны быть версии 21.
 ENV PATH="/usr/lib/llvm-21/bin:/opt/conda/envs/disser_env/bin:/opt/conda/bin:${PATH}"
 ENV JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64
 
@@ -54,8 +49,6 @@ RUN if ! getent group 1000 >/dev/null; then groupadd -g 1000 dev; fi \
     && mkdir -p /home/dev/project/generated_data \
     && chown -R dev:1000 /home/dev /opt/conda
 
-# Joern (без интерактивного установщика).
-# Архив для Linux x86_64. Версию можно заменить через --build-arg.
 RUN mkdir -p /opt/joern \
     && curl -fL "https://github.com/joernio/joern/releases/download/${JOERN_VERSION}/joern-cli-linux-x86_64.zip" \
        -o /tmp/joern-cli.zip \
@@ -72,7 +65,6 @@ ENV PATH="/opt/joern-path:${PATH}"
 USER dev
 WORKDIR /home/dev/project
 
-# Зависимости Python и CMake, использованный в рабочем окружении.
 COPY --chown=dev:1000 requirements.txt ./
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && if [ -n "${TORCH_INDEX_URL}" ]; then \
@@ -81,7 +73,6 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir -r requirements.txt \
        cmake==4.2.3 jupyterlab==4.6.4
 
-# IR2Vec: зафиксированный коммит и собственный патч для LLVM 21.
 COPY --chown=dev:1000 patches/ ./patches/
 
 RUN git clone https://github.com/IITH-Compilers/IR2Vec.git IR2Vec \
@@ -94,26 +85,23 @@ RUN git clone https://github.com/IITH-Compilers/IR2Vec.git IR2Vec \
        -DLT_LLVM_INSTALL_DIR="$(llvm-config-21 --prefix)" \
     && cmake --build IR2Vec/build -j "${BUILD_JOBS}"
 
-# SVF: зафиксированный коммит, LLVM 21 с RTTI, Z3 скачивает build.sh.
 RUN git clone https://github.com/SVF-tools/SVF.git SVF \
     && git -C SVF checkout --detach "$(cat patches/svf_commit.txt)" \
+    && git -C SVF apply --check ../patches/svf_vfg.patch \
+    && git -C SVF apply ../patches/svf_vfg.patch \
     && cd SVF \
     && test "$(llvm-config-21 --has-rtti)" = YES \
-    && LLVM_DIR="$(llvm-config-21 --prefix)" SVF_BUILD_JOBS="${BUILD_JOBS}" bash build.sh rtti
+    && LLVM_DIR="$(llvm-config-21 --prefix)" \
+       SVF_BUILD_JOBS="${BUILD_JOBS}" bash build.sh rtti
 
-# Подготовка Juliet: копируются только скрипты, не готовый датасет.
-# prepare_dataset.sh сам скачивает архив, проверяет SHA256 и формирует dataset.csv.
-COPY --chown=dev:1000 docker/dataset/ ./ml-guided-static-analysis/
-
-RUN cd ml-guided-static-analysis \
-    && clang --version \
-    && clang++ --version \
+RUN git clone https://github.com/TimurGilmutpr/ml-guided-static-analysis.git \
+    && cd ml-guided-static-analysis \
     && bash prepare_dataset.sh
 
-# Установка библиотеки и ноутбук.
 COPY --chown=dev:1000 pyproject.toml README.md ./
 COPY --chown=dev:1000 prog_repr/ ./prog_repr/
 COPY --chown=dev:1000 lib_test_10.ipynb ./
+COPY --chown=dev:1000 lib_test_all.ipynb ./
 
 RUN python -m pip install --no-cache-dir -e ".[notebook,dev]" \
     && python -m pip check \
@@ -122,5 +110,4 @@ RUN python -m pip install --no-cache-dir -e ".[notebook,dev]" \
 
 EXPOSE 8888
 
-# TLS-файлы монтируются при docker run, не копируются в образ.
 CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--certfile=/home/dev/mycert.pem", "--keyfile=/home/dev/mykey.key"]

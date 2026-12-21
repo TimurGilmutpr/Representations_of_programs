@@ -1,0 +1,13 @@
+diff --git a/svf-llvm/tools/Example/svf-ex.cpp b/svf-llvm/tools/Example/svf-ex.cpp
+index 2dded422..f31380b0 100644
+--- a/svf-llvm/tools/Example/svf-ex.cpp
++++ b/svf-llvm/tools/Example/svf-ex.cpp
+@@ -168,7 +168,7 @@ int main(int argc, char ** argv)
+ 
+     /// Value-Flow Graph (VFG)
+     VFG* vfg = new VFG(callgraph);
+-
++    vfg->dump("vfg_full", false);	
+     /// Sparse value-flow graph (SVFG)
+     SVFGBuilder svfBuilder;
+     SVFG* svfg = svfBuilder.buildFullSVFG(ander);
