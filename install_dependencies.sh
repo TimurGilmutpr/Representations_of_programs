@@ -66,10 +66,6 @@ python -c 'import sys; assert sys.version_info[:2] == (3, 11)'
 export PATH="/usr/lib/llvm-21/bin:$PATH"
 export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64
 
-# 3. Python-зависимости
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt \
-    cmake==4.2.3 jupyterlab==4.6.4
 
 # 4. Joern
 JOERN_DIR="$CONDA_PREFIX/opt/joern"
