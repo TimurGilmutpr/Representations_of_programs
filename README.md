@@ -2,48 +2,48 @@
 
 Python-библиотека для построения статистических, векторных и графовых представлений программ на C/C++ и LLVM IR.
 
-## Запуск
-
-### 1. Клонирование и сборка
+## Установка и запуск
 
 ```bash
 git clone https://github.com/TimurGilmutpr/Representations_of_programs.git
 cd Representations_of_programs
-
-docker build --progress=plain --build-arg BUILD_JOBS=12 -t prog-repr:0.1.0 .
 ```
 
-
-### 2. Запуск контейнера
+### Docker
 
 ```bash
+docker build --progress=plain --build-arg BUILD_JOBS=12 -t prog-repr:0.1.0 .
 mkdir -p generated_data
-
-docker run -d \
-    --name prog-repr \
-    --gpus all \
+docker run -d --name prog-repr --gpus all \
     -p 127.0.0.1:8888:8888 \
-    -v "$(pwd)/mycert.pem:/home/dev/mycert.pem:ro" \
-    -v "$(pwd)/mykey.key:/home/dev/mykey.key:ro" \
     -v "$(pwd)/generated_data:/home/dev/project/generated_data" \
     prog-repr:0.1.0
+docker logs prog-repr
 ```
 
+Без NVIDIA GPU запустите контейнер без `--gpus all`.
+JupyterLab доступен по адресу [http://localhost:8888](http://localhost:8888), токен — в логах контейнера.
 
-## Поддерживаемые представления
+### Без Docker (Ubuntu x86-64)
 
-| Представления |
-| --- |
-| LLVM Statistics, CFG Statistics, AutoPhase-based |
-| Opcode Sequence |
-| Opcode TF-IDF, IR2Vec (Symbolic / Flow-Aware), Code2Vec embedding |
-| CFG, ICFG, DFG, PDG, Call Graph, VFG, SVFG, AST, CPG, ProGraML-like |
-| Code2Vec contexts |
+```bash
+bash install_dependencies_final.sh
+```
 
-
+Скрипт устанавливает Miniconda (если отсутствует), создаёт окружение Python 3.11, устанавливает зависимости, применяет патчи, собирает инструменты и подготавливает датасет.
 
 
-Построение CFG одной программы:
+
+## Представления
+
+- **Статистические:** LLVM Statistics, CFG Statistics, AutoPhase-based.
+- **Последовательности:** Opcode Sequence, Code2Vec contexts.
+- **Векторные:** Opcode TF-IDF, IR2Vec (Symbolic / Flow-Aware), Code2Vec embedding.
+- **Графовые:** CFG, ICFG, DFG, PDG, Call Graph, VFG, SVFG, AST, CPG, ProGraML-like.
+
+## Примеры использования
+
+CFG одной программы:
 
 ```python
 from pathlib import Path
@@ -54,7 +54,7 @@ sample = ProgramSample(id="example", ir_path=Path("example.ll"))
 graph = CFGMethod().transform(sample)
 ```
 
-Построение CFG для десяти программ подготовленного датасета:
+CFG для десяти программ датасета:
 
 ```python
 from pathlib import Path
@@ -62,38 +62,20 @@ from prog_repr import Dataset, Representation
 from prog_repr.datasets import load_csv_dataset
 from prog_repr.methods import CFGMethod
 
-BASE = Path("ml-guided-static-analysis/dataset")
+base = Path("ml-guided-static-analysis/dataset")
 dataset = load_csv_dataset(
-    csv_path=BASE / "dataset.csv",
+    csv_path=base / "dataset.csv",
     ir_column="path",
-    base_dir=BASE.parent.resolve(),
+    base_dir=base.parent.resolve(),
 )
 dataset = Dataset(dataset.samples[:10])
-
-cfg_df = Representation(
-    method=CFGMethod(), dataset=dataset
-).build().to_dataframe()
+cfg_df = Representation(method=CFGMethod(), dataset=dataset).build().to_dataframe()
 ```
 
-## Структура проекта
+Примеры всех представлений: [lib_test_10.ipynb](lib_test_10.ipynb), [lib_test_all.ipynb](lib_test_all.ipynb).
 
-```text
-prog_repr/
-├── core/                 # Общие интерфейсы, типы и обработка датасетов
-├── configs/              # Конфигурации внешних инструментов
-├── datasets/             # Загрузчики данных
-├── methods/              # Реализации представлений
-├── utils/                # Вспомогательные функции
-└── code2vec_model.py
-patches/                  # Зафиксированные коммиты и патчи IR2Vec/SVF
-Dockerfile
-.dockerignore
-pyproject.toml
-requirements.txt
-lib_test_10.ipynb
-lib_test_all.ipynb
-```
+## Структура
 
-## Автор
-
-Тимур Гильмутдинов
+- `prog_repr/` — ядро библиотеки, методы, конфигурации и загрузчики датасетов.
+- `patches/` — зафиксированные коммиты и патчи IR2Vec/SVF.
+- `Dockerfile`, `install_dependencies_final.sh` — автоматизированная установка.
