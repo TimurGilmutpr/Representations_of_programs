@@ -25,4 +25,4 @@ dist/
 *.pem
 *.key
 *.env
-
+*.ipynb
